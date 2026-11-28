@@ -1,16 +1,28 @@
 import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
 import time
+
+try:
+    import requests
+except ImportError:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "requests"])
+    import requests
 
 DOWNLOAD_DIR = "/storage/emulated/0/Download"
 FOLDER_NAME = os.path.join(DOWNLOAD_DIR, "DMN_Tool")
 CONFIG_FILE = os.path.join(FOLDER_NAME, "accounts.txt")
+TEMP_DB = os.path.join(FOLDER_NAME, "temp_cookies.db")
 
 HEARTBEAT_DIRS = [
     "/storage/emulated/0/Arceus X/Workspace/DMN_Heartbeat",
     "/storage/emulated/0/Delta/Workspace/DMN_Heartbeat",
 ]
 
-SEQUENTIAL_DELAY = 18
+SEQUENTIAL_DELAY = 10
 STARTUP_GRACE_PERIOD = 300
 TIMEOUT_SECONDS = 600
 MAX_NO_FILE_RETRIES = 2
@@ -55,9 +67,95 @@ def load_accounts():
     return accounts
 
 
-def reset_heartbeat(pkg):
+def extract_cookie_from_pkg(pkg):
+    possible_paths = [
+        f"/data/data/{pkg}/app_webview/Default/Cookies",
+        f"/data/data/{pkg}/app_webview/Cookies",
+        f"/data/user/0/{pkg}/app_webview/Default/Cookies",
+    ]
+
+    for db_path in possible_paths:
+        check = subprocess.run(
+            f"su -c 'test -f \"{db_path}\" && echo OK'",
+            shell=True,
+            capture_output=True,
+            text=True,
+        )
+        if "OK" not in check.stdout:
+            continue
+
+        if os.path.exists(TEMP_DB):
+            os.remove(TEMP_DB)
+
+        os.system(f"su -c 'cp \"{db_path}\" \"{TEMP_DB}\" && chmod 666 \"{TEMP_DB}\"'")
+
+        if os.path.exists(TEMP_DB):
+            try:
+                conn = sqlite3.connect(TEMP_DB)
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT value FROM cookies WHERE name = '.ROBLOSECURITY'"
+                )
+                row = cursor.fetchone()
+                conn.close()
+                if row and row[0]:
+                    val = row[0]
+                    if isinstance(val, bytes):
+                        val = val.decode("utf-8", errors="ignore")
+                    match = re.search(
+                        r"(_\|WARNING:-DO-NOT-SHARE-THIS\.--Sharing-this-will-allow-someone-to-log-in-as-you-and-to-steal-your-ROBUX-and-items\.\|_[A-Za-z0-9\-_]+)",
+                        val,
+                    )
+                    if match:
+                        return match.group(1)
+                    return val.strip()
+            except Exception:
+                pass
+
+    # Fallback: quet truc tiep chuoi cookie trong du lieu app neu DB bi ma hoa/khac cau truc
+    grep_cmd = (
+        f"su -c 'grep -aoE \"_\\|WARNING:-DO-NOT-SHARE-THIS[^\\\"\\x00-\\x1f]+\" /data/data/{pkg}/ -r 2>/dev/null | head -n 1'"
+    )
+    res = subprocess.run(grep_cmd, shell=True, capture_output=True, text=True)
+    if res.stdout and "_|WARNING:" in res.stdout:
+        return res.stdout.strip()
+
+    return None
+
+
+def get_username_from_cookie(cookie):
+    if not cookie:
+        return None
+    try:
+        headers = {
+            "Cookie": f".ROBLOSECURITY={cookie}",
+            "User-Agent": "Roblox/WinInet",
+        }
+        resp = requests.get(
+            "https://users.roblox.com/v1/users/authenticated",
+            headers=headers,
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            return data.get("name")
+    except Exception:
+        pass
+    return None
+
+
+def resolve_pkg_username(pkg):
+    cookie = extract_cookie_from_pkg(pkg)
+    if not cookie:
+        return None
+    return get_username_from_cookie(cookie)
+
+
+def reset_heartbeat(username):
+    if not username:
+        return
     for hb_dir in HEARTBEAT_DIRS:
-        hb_file = os.path.join(hb_dir, f"{pkg}.txt")
+        hb_file = os.path.join(hb_dir, f"{username}.txt")
         if os.path.exists(hb_file):
             try:
                 os.remove(hb_file)
@@ -65,10 +163,12 @@ def reset_heartbeat(pkg):
                 pass
 
 
-def get_last_heartbeat(pkg):
+def get_last_heartbeat(username):
+    if not username:
+        return None
     latest_ts = None
     for hb_dir in HEARTBEAT_DIRS:
-        hb_file = os.path.join(hb_dir, f"{pkg}.txt")
+        hb_file = os.path.join(hb_dir, f"{username}.txt")
         if os.path.exists(hb_file):
             try:
                 with open(hb_file, "r", encoding="utf-8") as f:
@@ -80,24 +180,17 @@ def get_last_heartbeat(pkg):
     return latest_ts
 
 
-def force_stop_only(pkg):
-    print(f"\n[🛑] Tat han goi: {pkg}")
-    reset_heartbeat(pkg)
+def force_stop_only(pkg, username=None):
+    print(f"\n[🛑] Tat han goi: {pkg} ({username or 'Khong ro ten'})")
+    reset_heartbeat(username)
     os.system(f"su -c 'am force-stop {pkg}'")
     time.sleep(2)
 
 
-def kill_and_open_tab(pkg, server_link):
-    print(f"\n[🔄] Xu ly goi: {pkg}")
-    reset_heartbeat(pkg)
-
-    for hb_dir in HEARTBEAT_DIRS:
-        launch_flag = os.path.join(hb_dir, "current_launching.txt")
-        try:
-            with open(launch_flag, "w", encoding="utf-8") as f:
-                f.write(pkg)
-        except Exception:
-            pass
+def kill_and_open_tab(pkg, server_link, username=None):
+    label = f"{pkg} ({username})" if username else pkg
+    print(f"\n[🔄] Xu ly goi: {label}")
+    reset_heartbeat(username)
 
     os.system(f"su -c 'am force-stop {pkg}'")
     time.sleep(3)
@@ -112,7 +205,7 @@ def kill_and_open_tab(pkg, server_link):
 
 def main():
     print("==========================================")
-    print("  TOOL AUTO-RESTART (ARCEUS X + DELTA)")
+    print("  TOOL AUTO-RESTART (COOKIE USERNAME ID)")
     print("==========================================")
 
     ensure_dirs_and_config()
@@ -121,23 +214,40 @@ def main():
         print(f"[!] File {CONFIG_FILE} chua co tai khoan nao.")
         return
 
+    pkg_usernames = {}
     start_times = {}
     no_file_fails = {}
     disabled_pkgs = set()
 
+    print("[*] Dang quet cookie cac clone de lay ten nhan vat...")
+    for pkg in accounts.keys():
+        uname = resolve_pkg_username(pkg)
+        pkg_usernames[pkg] = uname
+        if uname:
+            print(f"    [+] {pkg}  --->  {uname}")
+        else:
+            print(f"    [!] {pkg}  --->  Chua dang nhap hoac khong doc duoc cookie!")
+
+    print("\n[*] Bat dau mo lan luot cac tab...")
     for index, (pkg, server_link) in enumerate(accounts.items(), 1):
+        uname = pkg_usernames.get(pkg)
+        if not uname:
+            print(f"\n[⛔] Bo qua va tat {pkg} vi khong tim thay cookie dang nhap.")
+            force_stop_only(pkg)
+            disabled_pkgs.add(pkg)
+            continue
+
         print(f"\n--- Tab {index}/{len(accounts)} ---")
-        kill_and_open_tab(pkg, server_link)
+        kill_and_open_tab(pkg, server_link, uname)
         start_times[pkg] = time.time()
         no_file_fails[pkg] = 0
 
         if index < len(accounts):
-            print(f"[*] Doi {SEQUENTIAL_DELAY}s de tab nhan dien goi...")
             time.sleep(SEQUENTIAL_DELAY)
         else:
             time.sleep(3)
 
-    print("\n[+] Bat dau giam sat tin hieu tu Lua (Arceus X & Delta)...\n")
+    print("\n[+] Da khoi dong xong! Bat dau giam sat theo ten nhan vat...\n")
 
     loop_count = 0
     while True:
@@ -153,12 +263,22 @@ def main():
             if pkg in disabled_pkgs:
                 continue
 
+            if pkg not in pkg_usernames or not pkg_usernames[pkg]:
+                pkg_usernames[pkg] = resolve_pkg_username(pkg)
+                if not pkg_usernames[pkg]:
+                    print(f"[⛔] Tat {pkg} do khong co cookie hop le.")
+                    force_stop_only(pkg)
+                    disabled_pkgs.add(pkg)
+                    continue
+
+            uname = pkg_usernames[pkg]
+
             if pkg not in start_times:
                 start_times[pkg] = now
                 no_file_fails[pkg] = 0
                 continue
 
-            last_hb = get_last_heartbeat(pkg)
+            last_hb = get_last_heartbeat(uname)
             time_since_start = now - start_times[pkg]
 
             if last_hb is None:
@@ -166,15 +286,15 @@ def main():
                     no_file_fails[pkg] = no_file_fails.get(pkg, 0) + 1
                     if no_file_fails[pkg] > MAX_NO_FILE_RETRIES:
                         print(
-                            f"\n[⛔] {pkg} qua {MAX_NO_FILE_RETRIES} lan khong hien file tin hieu! Tat han tab nay."
+                            f"\n[⛔] {pkg} ({uname}) qua {MAX_NO_FILE_RETRIES} lan khong hien file! Tat han."
                         )
-                        force_stop_only(pkg)
+                        force_stop_only(pkg, uname)
                         disabled_pkgs.add(pkg)
                     else:
                         print(
-                            f"\n[⚠️] {pkg} qua 5p chua hien file (Lan {no_file_fails[pkg]}/{MAX_NO_FILE_RETRIES})! Rejoin..."
+                            f"\n[⚠️] {pkg} ({uname}) qua 5p chua hien file (Lan {no_file_fails[pkg]}/{MAX_NO_FILE_RETRIES})! Rejoin..."
                         )
-                        kill_and_open_tab(pkg, server_link)
+                        kill_and_open_tab(pkg, server_link, uname)
                         start_times[pkg] = time.time()
                 continue
 
@@ -182,9 +302,9 @@ def main():
             lag_duration = now - last_hb
             if lag_duration > TIMEOUT_SECONDS:
                 print(
-                    f"\n[❌] {pkg} mat tin hieu {int(lag_duration)}s (>10p)! Rejoin..."
+                    f"\n[❌] {pkg} ({uname}) mat tin hieu {int(lag_duration)}s (>10p)! Rejoin..."
                 )
-                kill_and_open_tab(pkg, server_link)
+                kill_and_open_tab(pkg, server_link, uname)
                 start_times[pkg] = time.time()
             else:
                 online_count += 1
@@ -192,6 +312,7 @@ def main():
         for pkg in list(start_times.keys()):
             if pkg not in accounts:
                 del start_times[pkg]
+                pkg_usernames.pop(pkg, None)
                 no_file_fails.pop(pkg, None)
 
         loop_count += 1
@@ -199,7 +320,7 @@ def main():
             current_time_str = time.strftime("%H:%M:%S")
             active_total = len(accounts) - len(disabled_pkgs)
             print(
-                f"[*] [{current_time_str}] Trang thai: {online_count}/{active_total} tab hoat dong (Da tat: {len(disabled_pkgs)})."
+                f"[*] [{current_time_str}] Trang thai: {online_count}/{active_total} acc dang online (Da tat: {len(disabled_pkgs)})."
             )
             loop_count = 0
 
