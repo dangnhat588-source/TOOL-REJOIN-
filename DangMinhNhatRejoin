@@ -5,8 +5,14 @@ DOWNLOAD_DIR = "/storage/emulated/0/Download"
 FOLDER_NAME = os.path.join(DOWNLOAD_DIR, "DMN_Tool")
 CONFIG_FILE = os.path.join(FOLDER_NAME, "accounts.txt")
 
-RESTART_INTERVAL = 39999999600
-SEQUENTIAL_DELAY = 10
+HEARTBEAT_DIRS = [
+    "/storage/emulated/0/Arceus X/Workspace/DMN_Heartbeat",
+    "/storage/emulated/0/Delta/Workspace/DMN_Heartbeat",
+]
+
+SEQUENTIAL_DELAY = 18
+STARTUP_GRACE_PERIOD = 90
+TIMEOUT_SECONDS = 45
 
 DEFAULT_ACCOUNTS = """dmn.nhatdzvc1,roblox://placeID=2753915549
 dmn.nhatdzvc2,roblox://placeID=2753915549
@@ -17,21 +23,14 @@ dmn.nhatdzvc6,roblox://placeID=2753915549
 """
 
 
-def ensure_config_exists():
-    if not os.path.exists(FOLDER_NAME):
-        try:
-            os.makedirs(FOLDER_NAME, exist_ok=True)
-            print(f"[+] Da tao thu muc quan ly: {FOLDER_NAME}")
-        except Exception as e:
-            print(f"[!] Loi khi tao thu muc {FOLDER_NAME}: {e}")
+def ensure_dirs_and_config():
+    os.makedirs(FOLDER_NAME, exist_ok=True)
+    for hb_dir in HEARTBEAT_DIRS:
+        os.makedirs(hb_dir, exist_ok=True)
 
     if not os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                f.write(DEFAULT_ACCOUNTS)
-            print(f"[+] Da tao file cau hinh mac dinh: {CONFIG_FILE}")
-        except Exception as e:
-            print(f"[!] Loi khi tao file {CONFIG_FILE}: {e}")
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            f.write(DEFAULT_ACCOUNTS)
 
 
 def load_accounts():
@@ -42,107 +41,131 @@ def load_accounts():
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
-
                 if "," in line:
                     parts = line.split(",", 1)
                 elif "=" in line:
                     parts = line.split("=", 1)
                 else:
                     continue
-
-                pkg = parts[0].strip()
+                pkg = parts[0].strip().split()[0]
                 link = parts[1].strip()
-                pkg = pkg.split()[0]
-
                 if pkg and link:
                     accounts[pkg] = link
     return accounts
 
 
+def reset_heartbeat(pkg):
+    for hb_dir in HEARTBEAT_DIRS:
+        hb_file = os.path.join(hb_dir, f"{pkg}.txt")
+        if os.path.exists(hb_file):
+            try:
+                os.remove(hb_file)
+            except Exception:
+                pass
+
+
+def get_last_heartbeat(pkg):
+    latest_ts = None
+    for hb_dir in HEARTBEAT_DIRS:
+        hb_file = os.path.join(hb_dir, f"{pkg}.txt")
+        if os.path.exists(hb_file):
+            try:
+                with open(hb_file, "r", encoding="utf-8") as f:
+                    ts = int(float(f.read().strip()))
+                    if latest_ts is None or ts > latest_ts:
+                        latest_ts = ts
+            except Exception:
+                pass
+    return latest_ts
+
+
 def kill_and_open_tab(pkg, server_link):
     print(f"\n[🔄] Xu ly goi: {pkg}")
+    reset_heartbeat(pkg)
 
-    print(f"[-] Dang tat hoan toan ung dung {pkg}...")
+    for hb_dir in HEARTBEAT_DIRS:
+        launch_flag = os.path.join(hb_dir, "current_launching.txt")
+        try:
+            with open(launch_flag, "w", encoding="utf-8") as f:
+                f.write(pkg)
+        except Exception:
+            pass
+
     os.system(f"su -c 'am force-stop {pkg}'")
     time.sleep(3)
 
-    print(f"[+] Dang mo lai app {pkg} kem link server...")
     cmd = (
         "su -c 'am start -W -a android.intent.action.VIEW -d"
         f' "{server_link}" {pkg}\''
     )
     os.system(cmd)
-
     time.sleep(2)
-    print(f"[+] Da hoan tat mo lai cho {pkg}")
 
 
 def main():
     print("==========================================")
-    print("           TOOL AUTO-RESTART DMN")
+    print("  TOOL AUTO-RESTART (ARCEUS X + DELTA)")
     print("==========================================")
 
-    ensure_config_exists()
-
+    ensure_dirs_and_config()
     accounts = load_accounts()
     if not accounts:
-        print(
-            f"[!] File {CONFIG_FILE} chua co tai khoan nao. Vui long dien thong tin va chay lai."
-        )
+        print(f"[!] File {CONFIG_FILE} chua co tai khoan nao.")
         return
 
-    print(f"[-] Dang tai tong cong {len(accounts)} goi ung dung...")
-    print(f"[-] Thu muc quan ly: {FOLDER_NAME}\n")
+    start_times = {}
 
-    print("[*] Bat dau mo lan luot tung tab ban dau (Delay 10s moi tab)...")
     for index, (pkg, server_link) in enumerate(accounts.items(), 1):
         print(f"\n--- Tab {index}/{len(accounts)} ---")
         kill_and_open_tab(pkg, server_link)
+        start_times[pkg] = time.time()
 
         if index < len(accounts):
-            print(
-                f"[*] Dang doi {SEQUENTIAL_DELAY} giay de tab load link server..."
-            )
+            print(f"[*] Doi {SEQUENTIAL_DELAY}s de tab nhan dien goi...")
             time.sleep(SEQUENTIAL_DELAY)
         else:
             time.sleep(3)
 
-    print(
-        "\n[+] Da khoi dong xong toan bo cac tab! Chuyen sang che do dem gio Rejoin dinh ky...\n"
-    )
-
-    timer_restart = {pkg: time.time() for pkg in accounts.keys()}
+    print("\n[+] Bat dau giam sat tin hieu tu Lua (Arceus X & Delta)...\n")
 
     loop_count = 0
     while True:
         accounts = load_accounts()
-        current_time = time.time()
-
-        loop_count += 1
-        if loop_count >= 30:
-            current_time_str = time.strftime("%H:%M:%S")
-            print(
-                f"[*] [{current_time_str}] Tool dang chay ngam dem gio cho {len(accounts)} goi..."
-            )
-            loop_count = 0
+        now = time.time()
+        online_count = 0
 
         for pkg, server_link in list(accounts.items()):
-            if pkg not in timer_restart:
-                timer_restart[pkg] = current_time
+            if pkg not in start_times:
+                start_times[pkg] = now
                 continue
 
-            if current_time - timer_restart[pkg] >= RESTART_INTERVAL:
-                print(f"\n[⏰] Den lich lam moi (Rejoin) cho goi {pkg}.")
+            last_hb = get_last_heartbeat(pkg)
+            time_since_start = now - start_times[pkg]
+
+            if last_hb is None:
+                if time_since_start > STARTUP_GRACE_PERIOD:
+                    print(f"\n[⚠️] {pkg} qua {STARTUP_GRACE_PERIOD}s chua vao game! Rejoin...")
+                    kill_and_open_tab(pkg, server_link)
+                    start_times[pkg] = time.time()
+                continue
+
+            lag_duration = now - last_hb
+            if lag_duration > TIMEOUT_SECONDS:
+                print(f"\n[❌] {pkg} mat tin hieu {int(lag_duration)}s (Treo/Dis)! Rejoin...")
                 kill_and_open_tab(pkg, server_link)
+                start_times[pkg] = time.time()
+            else:
+                online_count += 1
 
-                timer_restart[pkg] = time.time()
-                print(f"[+] Da hoan tat lenh Rejoin dinh ky cho {pkg}\n")
-
-                time.sleep(3)
-
-        for pkg in list(timer_restart.keys()):
+        for pkg in list(start_times.keys()):
             if pkg not in accounts:
-                del timer_restart[pkg]
+                del start_times[pkg]
+
+        loop_count += 1
+        if loop_count >= 3:
+            current_time_str = time.strftime("%H:%M:%S")
+            print(f"[*] [{current_time_str}] Trang thai: {online_count}/{len(accounts)} tab dang hoat dong tot.")
+            loop_count = 0
 
         time.sleep(10)
 
