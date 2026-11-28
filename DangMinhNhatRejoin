@@ -11,8 +11,9 @@ HEARTBEAT_DIRS = [
 ]
 
 SEQUENTIAL_DELAY = 18
-STARTUP_GRACE_PERIOD = 90
-TIMEOUT_SECONDS = 45
+STARTUP_GRACE_PERIOD = 300
+TIMEOUT_SECONDS = 600
+MAX_NO_FILE_RETRIES = 2
 
 DEFAULT_ACCOUNTS = """dmn.nhatdzvc1,roblox://placeID=2753915549
 dmn.nhatdzvc2,roblox://placeID=2753915549
@@ -79,6 +80,13 @@ def get_last_heartbeat(pkg):
     return latest_ts
 
 
+def force_stop_only(pkg):
+    print(f"\n[🛑] Tat han goi: {pkg}")
+    reset_heartbeat(pkg)
+    os.system(f"su -c 'am force-stop {pkg}'")
+    time.sleep(2)
+
+
 def kill_and_open_tab(pkg, server_link):
     print(f"\n[🔄] Xu ly goi: {pkg}")
     reset_heartbeat(pkg)
@@ -114,11 +122,14 @@ def main():
         return
 
     start_times = {}
+    no_file_fails = {}
+    disabled_pkgs = set()
 
     for index, (pkg, server_link) in enumerate(accounts.items(), 1):
         print(f"\n--- Tab {index}/{len(accounts)} ---")
         kill_and_open_tab(pkg, server_link)
         start_times[pkg] = time.time()
+        no_file_fails[pkg] = 0
 
         if index < len(accounts):
             print(f"[*] Doi {SEQUENTIAL_DELAY}s de tab nhan dien goi...")
@@ -134,9 +145,17 @@ def main():
         now = time.time()
         online_count = 0
 
+        for pkg in list(disabled_pkgs):
+            if pkg not in accounts:
+                disabled_pkgs.remove(pkg)
+
         for pkg, server_link in list(accounts.items()):
+            if pkg in disabled_pkgs:
+                continue
+
             if pkg not in start_times:
                 start_times[pkg] = now
+                no_file_fails[pkg] = 0
                 continue
 
             last_hb = get_last_heartbeat(pkg)
@@ -144,14 +163,27 @@ def main():
 
             if last_hb is None:
                 if time_since_start > STARTUP_GRACE_PERIOD:
-                    print(f"\n[⚠️] {pkg} qua {STARTUP_GRACE_PERIOD}s chua vao game! Rejoin...")
-                    kill_and_open_tab(pkg, server_link)
-                    start_times[pkg] = time.time()
+                    no_file_fails[pkg] = no_file_fails.get(pkg, 0) + 1
+                    if no_file_fails[pkg] > MAX_NO_FILE_RETRIES:
+                        print(
+                            f"\n[⛔] {pkg} qua {MAX_NO_FILE_RETRIES} lan khong hien file tin hieu! Tat han tab nay."
+                        )
+                        force_stop_only(pkg)
+                        disabled_pkgs.add(pkg)
+                    else:
+                        print(
+                            f"\n[⚠️] {pkg} qua 5p chua hien file (Lan {no_file_fails[pkg]}/{MAX_NO_FILE_RETRIES})! Rejoin..."
+                        )
+                        kill_and_open_tab(pkg, server_link)
+                        start_times[pkg] = time.time()
                 continue
 
+            no_file_fails[pkg] = 0
             lag_duration = now - last_hb
             if lag_duration > TIMEOUT_SECONDS:
-                print(f"\n[❌] {pkg} mat tin hieu {int(lag_duration)}s (Treo/Dis)! Rejoin...")
+                print(
+                    f"\n[❌] {pkg} mat tin hieu {int(lag_duration)}s (>10p)! Rejoin..."
+                )
                 kill_and_open_tab(pkg, server_link)
                 start_times[pkg] = time.time()
             else:
@@ -160,11 +192,15 @@ def main():
         for pkg in list(start_times.keys()):
             if pkg not in accounts:
                 del start_times[pkg]
+                no_file_fails.pop(pkg, None)
 
         loop_count += 1
         if loop_count >= 3:
             current_time_str = time.strftime("%H:%M:%S")
-            print(f"[*] [{current_time_str}] Trang thai: {online_count}/{len(accounts)} tab dang hoat dong tot.")
+            active_total = len(accounts) - len(disabled_pkgs)
+            print(
+                f"[*] [{current_time_str}] Trang thai: {online_count}/{active_total} tab hoat dong (Da tat: {len(disabled_pkgs)})."
+            )
             loop_count = 0
 
         time.sleep(10)
