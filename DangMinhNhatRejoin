@@ -19,12 +19,19 @@ dmn.nhatdzvc6,roblox://placeID=2753915549
 
 def ensure_config_exists():
     if not os.path.exists(FOLDER_NAME):
-        os.makedirs(FOLDER_NAME, exist_ok=True)
+        try:
+            os.makedirs(FOLDER_NAME, exist_ok=True)
+            print(f"[+] Da tao thu muc quan ly: {FOLDER_NAME}")
+        except Exception as e:
+            print(f"[!] Loi khi tao thu muc {FOLDER_NAME}: {e}")
 
-    if not os.path.exists(CONFIG_FILE) or os.path.getsize(CONFIG_FILE) == 0:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            f.write(DEFAULT_ACCOUNTS)
-        print(f"[+] Da tao file cau hinh mac dinh: {CONFIG_FILE}")
+    if not os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                f.write(DEFAULT_ACCOUNTS)
+            print(f"[+] Da tao file cau hinh mac dinh: {CONFIG_FILE}")
+        except Exception as e:
+            print(f"[!] Loi khi tao file {CONFIG_FILE}: {e}")
 
 
 def load_accounts():
@@ -43,8 +50,9 @@ def load_accounts():
                 else:
                     continue
 
-                pkg = parts[0].strip().split()[0]
+                pkg = parts[0].strip()
                 link = parts[1].strip()
+                pkg = pkg.split()[0]
 
                 if pkg and link:
                     accounts[pkg] = link
@@ -59,7 +67,10 @@ def kill_and_open_tab(pkg, server_link):
     time.sleep(3)
 
     print(f"[+] Dang mo lai app {pkg} kem link server...")
-    cmd = f'su -c \'am start -a android.intent.action.VIEW -d "{server_link}" -p {pkg}\''
+    cmd = (
+        "su -c 'am start -W -a android.intent.action.VIEW -d"
+        f' "{server_link}" {pkg}\''
+    )
     os.system(cmd)
 
     time.sleep(2)
@@ -67,7 +78,6 @@ def kill_and_open_tab(pkg, server_link):
 
 
 def main():
-    os.system("termux-wake-lock")
     print("==========================================")
     print("           TOOL AUTO-RESTART DMN")
     print("==========================================")
@@ -76,42 +86,63 @@ def main():
 
     accounts = load_accounts()
     if not accounts:
-        print(f"[!] File {CONFIG_FILE} chua co tai khoan nao.")
+        print(
+            f"[!] File {CONFIG_FILE} chua co tai khoan nao. Vui long dien thong tin va chay lai."
+        )
         return
 
     print(f"[-] Dang tai tong cong {len(accounts)} goi ung dung...")
+    print(f"[-] Thu muc quan ly: {FOLDER_NAME}\n")
 
-    print("[*] Bat dau mo lan luot tung tab ban dau...")
+    print("[*] Bat dau mo lan luot tung tab ban dau (Delay 10s moi tab)...")
     for index, (pkg, server_link) in enumerate(accounts.items(), 1):
         print(f"\n--- Tab {index}/{len(accounts)} ---")
         kill_and_open_tab(pkg, server_link)
 
         if index < len(accounts):
-            print(f"[*] Dang doi {SEQUENTIAL_DELAY} giay de tab load...")
+            print(
+                f"[*] Dang doi {SEQUENTIAL_DELAY} giay de tab load link server..."
+            )
             time.sleep(SEQUENTIAL_DELAY)
         else:
             time.sleep(3)
 
-    print("\n[+] Da khoi dong xong toan bo! Dang giu script chay ngam...\n")
+    print(
+        "\n[+] Da khoi dong xong toan bo cac tab! Chuyen sang che do dem gio Rejoin dinh ky...\n"
+    )
 
     timer_restart = {pkg: time.time() for pkg in accounts.keys()}
+
     loop_count = 0
-
     while True:
+        accounts = load_accounts()
         current_time = time.time()
-        loop_count += 1
 
+        loop_count += 1
         if loop_count >= 30:
             current_time_str = time.strftime("%H:%M:%S")
-            print(f"[*] [{current_time_str}] Script van dang hoat dong binh thuong...")
+            print(
+                f"[*] [{current_time_str}] Tool dang chay ngam dem gio cho {len(accounts)} goi..."
+            )
             loop_count = 0
 
         for pkg, server_link in list(accounts.items()):
-            if current_time - timer_restart.get(pkg, current_time) >= RESTART_INTERVAL:
-                print(f"\n[⏰] Den lich Rejoin dinh ky cho goi {pkg}.")
+            if pkg not in timer_restart:
+                timer_restart[pkg] = current_time
+                continue
+
+            if current_time - timer_restart[pkg] >= RESTART_INTERVAL:
+                print(f"\n[⏰] Den lich lam moi (Rejoin) cho goi {pkg}.")
                 kill_and_open_tab(pkg, server_link)
+
                 timer_restart[pkg] = time.time()
+                print(f"[+] Da hoan tat lenh Rejoin dinh ky cho {pkg}\n")
+
                 time.sleep(3)
+
+        for pkg in list(timer_restart.keys()):
+            if pkg not in accounts:
+                del timer_restart[pkg]
 
         time.sleep(10)
 
