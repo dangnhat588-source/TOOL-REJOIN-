@@ -1,9 +1,5 @@
-import json
 import os
-import re
 import time
-import urllib.error
-import urllib.request
 
 DOWNLOAD_DIR = "/storage/emulated/0/Download"
 FOLDER_NAME = os.path.join(DOWNLOAD_DIR, "DMN_Tool")
@@ -12,23 +8,13 @@ CONFIG_FILE = os.path.join(FOLDER_NAME, "accounts.txt")
 RESTART_INTERVAL = 39999999600
 SEQUENTIAL_DELAY = 10
 
-# ===== Kết nối web (khớp với kaitun_autogod.lua / main.py) =====
-WEB_URL = "http://78.154.103.53:10657"
-HOOK_KEY = "dmn-c702179bc43f316f6e316568"
-POLL_INTERVAL = 10  # giây giữa các lần hỏi web xem acc nào đã đủ God
-
-# accounts.txt: mỗi dòng  <pack>,<link server>,<username roblox>
-# username (cột 3) có thể bỏ trống, tool sẽ thử tự đọc từ app Roblox.
-DEFAULT_ACCOUNTS = """dmn.nhatdzvc1,roblox://placeID=2753915549,
-dmn.nhatdzvc2,roblox://placeID=2753915549,
-dmn.nhatdzvc3,roblox://placeID=2753915549,
-dmn.nhatdzvc4,roblox://placeID=2753915549,
-dmn.nhatdzvc5,roblox://placeID=2753915549,
-dmn.nhatdzvc6,roblox://placeID=2753915549,
+DEFAULT_ACCOUNTS = """dmn.nhatdzvc1,roblox://placeID=2753915549
+dmn.nhatdzvc2,roblox://placeID=2753915549
+dmn.nhatdzvc3,roblox://placeID=2753915549
+dmn.nhatdzvc4,roblox://placeID=2753915549
+dmn.nhatdzvc5,roblox://placeID=2753915549
+dmn.nhatdzvc6,roblox://placeID=2753915549
 """
-
-detected_users = {}   # pack -> username tự đọc được
-warned_names = set()  # username đã cảnh báo không tìm thấy pack
 
 
 def ensure_config_exists():
@@ -49,8 +35,7 @@ def ensure_config_exists():
 
 
 def load_accounts():
-    """Trả về (accounts {pack: link}, users {pack: username})."""
-    accounts, users = {}, {}
+    accounts = {}
     if os.path.exists(CONFIG_FILE):
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             for line in f:
@@ -58,12 +43,8 @@ def load_accounts():
                 if not line or line.startswith("#"):
                     continue
 
-                user = ""
                 if "," in line:
-                    parts = line.split(",", 2)
-                    if len(parts) == 3:
-                        user = parts[2].strip()
-                    parts = parts[:2]
+                    parts = line.split(",", 1)
                 elif "=" in line:
                     parts = line.split("=", 1)
                 else:
@@ -75,27 +56,7 @@ def load_accounts():
 
                 if pkg and link:
                     accounts[pkg] = link
-                    if user:
-                        users[pkg] = user
-    return accounts, users
-
-
-def disable_account(pkg):
-    """Comment dòng của pack trong accounts.txt để không bị mở lại."""
-    try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            lines = f.read().splitlines()
-        out = []
-        for line in lines:
-            raw = line.strip()
-            if raw and not raw.startswith("#") and re.split(r"[,=\s]", raw, 1)[0] == pkg:
-                out.append("# [GOD - da dang xuat] " + raw)
-            else:
-                out.append(line)
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            f.write("\n".join(out) + "\n")
-    except Exception as e:
-        print(f"[!] Khong sua duoc {CONFIG_FILE}: {e}")
+    return accounts
 
 
 def kill_and_open_tab(pkg, server_link):
@@ -116,168 +77,6 @@ def kill_and_open_tab(pkg, server_link):
     print(f"[+] Da hoan tat mo lai cho {pkg}")
 
 
-# ===================== Kết hợp với web =====================
-def web_call(path, data=None):
-    url = WEB_URL + path
-    body = json.dumps(data).encode() if data is not None else None
-    req = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/json"},
-        method="POST" if data is not None else "GET",
-    )
-    with urllib.request.urlopen(req, timeout=10) as r:
-        return json.loads(r.read().decode())
-
-
-def detect_username(pkg):
-    """Cố đọc username Roblox đang đăng nhập trong pack (cần root).
-    Chưa chắc đọc được trên mọi bản Roblox -> nếu lỗi hãy điền cột 3 trong accounts.txt."""
-    if pkg in detected_users:
-        return detected_users[pkg]
-    paths = [
-        f"/data/data/{pkg}/files/appData/LocalStorage/appStorage.json",
-        f"/data/data/{pkg}/app_webview/Default/Local Storage/leveldb",
-    ]
-    for p in paths[:1]:
-        try:
-            out = os.popen(f"su -c 'cat \"{p}\"' 2>/dev/null").read()
-            m = re.search(r'"Username"\s*:\s*"([^"]+)"', out)
-            if m:
-                detected_users[pkg] = m.group(1)
-                return m.group(1)
-        except Exception:
-            pass
-    return ""
-
-
-def find_pkg(username, accounts, users):
-    name = username.lower()
-    for pkg in accounts:
-        if users.get(pkg, "").lower() == name:
-            return pkg
-    for pkg in accounts:
-        if pkg not in users and detect_username(pkg).lower() == name:
-            return pkg
-    return None
-
-
-COOKIE_RE = re.compile(r"\.ROBLOSECURITY=([^;\"'<>\s]+)")
-
-
-def find_cookie(pkg):
-    """Lấy cookie .ROBLOSECURITY của acc đang đăng nhập trong pack (can root).
-    Doc truc tiep tu DB cookie cua WebView (da xac nhan dung tren may):
-    /data/data/<pkg>/app_webview/Default/Cookies"""
-    db = f"/data/data/{pkg}/app_webview/Default/Cookies"
-    try:
-        out = os.popen(
-            f"su -c \"sqlite3 '{db}' \\\"select value from cookies where name='.ROBLOSECURITY' order by rowid desc limit 1;\\\" 2>/dev/null\""
-        ).read().strip()
-        if out:
-            return out
-    except Exception:
-        pass
-
-    # Du phong: quet toan bo thu muc data cua pack neu khong doc duoc DB tren
-    try:
-        out = os.popen(
-            f"su -c \"grep -raoE '\\.ROBLOSECURITY=[^;\\\"'\\\"'\\\"'<>[:space:]]+' /data/data/{pkg} 2>/dev/null | head -n 1\""
-        ).read()
-        m = COOKIE_RE.search(out)
-        if m:
-            return m.group(1)
-    except Exception:
-        pass
-    return ""
-
-
-def get_csrf_token():
-    req = urllib.request.Request("https://auth.roblox.com/v2/logout", method="POST")
-    try:
-        urllib.request.urlopen(req, timeout=10)
-    except urllib.error.HTTPError as e:
-        return e.headers.get("x-csrf-token")
-    except Exception:
-        pass
-    return None
-
-
-def roblox_logout(cookie):
-    """Gọi thẳng API logout của Roblox bằng cookie -> cookie chết thật sự, không chỉ xóa local."""
-    headers = {"Cookie": f".ROBLOSECURITY={cookie}"}
-    req = urllib.request.Request("https://auth.roblox.com/v2/logout", method="POST", headers=headers)
-    token = None
-    try:
-        urllib.request.urlopen(req, timeout=10)
-        return True
-    except urllib.error.HTTPError as e:
-        if e.code == 403:
-            token = e.headers.get("x-csrf-token")
-    except Exception as e:
-        print(f"[!] Loi goi API logout: {e}")
-        return False
-
-    if not token:
-        return False
-    headers["X-CSRF-TOKEN"] = token
-    req2 = urllib.request.Request("https://auth.roblox.com/v2/logout", method="POST", headers=headers)
-    try:
-        resp = urllib.request.urlopen(req2, timeout=10)
-        return 200 <= resp.status < 300
-    except urllib.error.HTTPError as e:
-        print(f"[!] API logout tra ve loi {e.code}")
-        return False
-    except Exception as e:
-        print(f"[!] Loi goi API logout: {e}")
-        return False
-
-
-def logout_and_stop(pkg):
-    """Lay cookie .ROBLOSECURITY cua pack, goi API Roblox de dang xuat that su (cookie chet
-    tren server), roi tat pack. Khong con dung pm clear."""
-    cookie = find_cookie(pkg)
-    if cookie:
-        ok = roblox_logout(cookie)
-        print(f"[-] Dang xuat qua API Roblox: {'OK - cookie da chet' if ok else 'THAT BAI - cookie co the con song'}")
-    else:
-        print(f"[!] Khong tim thay cookie .ROBLOSECURITY trong {pkg}, khong dang xuat duoc qua API.")
-
-    print(f"[-] Tat pack {pkg}...")
-    os.system(f"su -c 'am force-stop {pkg}'")
-    time.sleep(2)
-
-
-def check_god_accounts(accounts, users):
-    try:
-        resp = web_call(f"/api/rejoin/pending?key={HOOK_KEY}")
-    except Exception as e:
-        print(f"[!] Khong hoi duoc web: {e}")
-        return
-    if not resp.get("ok"):
-        print(f"[!] Web tu choi: {resp.get('error')}")
-        return
-
-    for name in resp.get("usernames", []):
-        pkg = find_pkg(name, accounts, users)
-        if not pkg:
-            if name not in warned_names:
-                warned_names.add(name)
-                print(
-                    f"[!] Acc {name} da du God nhung khong biet dang treo o pack nao. "
-                    f"Dien ten acc vao cot 3 trong {CONFIG_FILE} (pack,link,{name})."
-                )
-            continue
-
-        print(f"\n[👑] Acc {name} da du dieu kien God -> dang xuat + tat pack {pkg}")
-        logout_and_stop(pkg)
-        try:
-            web_call("/api/rejoin/ack", {"key": HOOK_KEY, "username": name})
-        except Exception as e:
-            print(f"[!] Khong bao duoc web (se thu lai): {e}")
-            continue
-        disable_account(pkg)
-        print(f"[+] Xong {name} / {pkg}\n")
-
-
 def main():
     print("==========================================")
     print("           TOOL AUTO-RESTART DMN")
@@ -285,7 +84,7 @@ def main():
 
     ensure_config_exists()
 
-    accounts, users = load_accounts()
+    accounts = load_accounts()
     if not accounts:
         print(
             f"[!] File {CONFIG_FILE} chua co tai khoan nao. Vui long dien thong tin va chay lai."
@@ -315,16 +114,9 @@ def main():
     timer_restart = {pkg: time.time() for pkg in accounts.keys()}
 
     loop_count = 0
-    last_poll = 0
     while True:
-        accounts, users = load_accounts()
+        accounts = load_accounts()
         current_time = time.time()
-
-        # Hỏi web: acc nào đã đủ God thì đăng xuất + tắt pack
-        if current_time - last_poll >= POLL_INTERVAL:
-            last_poll = current_time
-            check_god_accounts(accounts, users)
-            accounts, users = load_accounts()  # đã comment pack vừa tắt
 
         loop_count += 1
         if loop_count >= 30:
