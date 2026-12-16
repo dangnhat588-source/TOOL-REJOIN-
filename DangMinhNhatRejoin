@@ -60,12 +60,12 @@ def load_accounts():
 
                 user = ""
                 if "," in line:
-                    parts = line.split(",", 2)
+                    parts = line.split(",", maxsplit=2)
                     if len(parts) == 3:
                         user = parts[2].strip()
                     parts = parts[:2]
                 elif "=" in line:
-                    parts = line.split("=", 1)
+                    parts = line.split("=", maxsplit=1)
                 else:
                     continue
 
@@ -88,7 +88,7 @@ def disable_account(pkg):
         out = []
         for line in lines:
             raw = line.strip()
-            if raw and not raw.startswith("#") and re.split(r"[,=\s]", raw, 1)[0] == pkg:
+            if raw and not raw.startswith("#") and re.split(r"[,=\s]", raw, maxsplit=1)[0] == pkg:
                 out.append("# [GOD - da dang xuat] " + raw)
             else:
                 out.append(line)
@@ -96,6 +96,37 @@ def disable_account(pkg):
             f.write("\n".join(out) + "\n")
     except Exception as e:
         print(f"[!] Khong sua duoc {CONFIG_FILE}: {e}")
+
+
+def write_username(pkg, username):
+    """Ghi/cap nhat ten acc (cot 3) cho dong cua pkg trong accounts.txt,
+    giu nguyen pack + link, chi them/doi ten o cuoi dong:
+    dmn.nhatdzvcX,roblox://placeID=...,TenAcc"""
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        out, changed = [], False
+        for line in lines:
+            raw = line.strip()
+            if raw and not raw.startswith("#") and re.split(r"[,=\s]", raw, maxsplit=1)[0] == pkg:
+                if "," in raw:
+                    parts = raw.split(",", maxsplit=2)
+                    link = parts[1].strip() if len(parts) > 1 else ""
+                elif "=" in raw:
+                    link = raw.split("=", maxsplit=1)[1].strip()
+                else:
+                    link = ""
+                out.append(f"{pkg},{link},{username}")
+                changed = True
+            else:
+                out.append(line)
+        if changed:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                f.write("\n".join(out) + "\n")
+        return changed
+    except Exception as e:
+        print(f"[!] Khong ghi duoc ten acc cho {pkg}: {e}")
+        return False
 
 
 def kill_and_open_tab(pkg, server_link):
@@ -201,6 +232,23 @@ def find_cookie(pkg):
             return m.group(1)
     except Exception:
         pass
+
+    # Van khong thay: co the Roblox khong luu cookie o dang text thuan trong
+    # WebView DB (app Roblox phan lon la native, khong dung WebView de dang nhap).
+    # In ra cac file co nhac den chu "ROBLOSECURITY" (khong phan biet hoa/thuong,
+    # khong can dau =) de biet no nam o dau, phuc vu chinh lai cach doc sau nay.
+    try:
+        hits = os.popen(
+            f"su -c \"grep -ril roblosecurity /data/data/{pkg} 2>/dev/null\""
+        ).read().strip()
+        if hits:
+            print(f"[i] Goi y: thay chu ROBLOSECURITY trong cac file sau cua {pkg} (chua chac dung dinh dang doc duoc):")
+            for line in hits.splitlines()[:10]:
+                print(f"      {line}")
+        else:
+            print(f"[i] Khong thay chu ROBLOSECURITY o bat ky file nao trong {pkg} -> co the Roblox ma hoa/luu o noi khac (Keystore, native storage).")
+    except Exception:
+        pass
     return ""
 
 
@@ -222,6 +270,46 @@ def get_csrf_token():
     except Exception:
         pass
     return None
+
+
+def fetch_username_from_cookie(cookie):
+    """Hoi Roblox: cookie nay dang dang nhap acc ten gi (de tu dien cot 3)."""
+    req = urllib.request.Request(
+        "https://users.roblox.com/v1/users/authenticated",
+        headers={"Cookie": f".ROBLOSECURITY={cookie}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read().decode())
+            return data.get("name") or ""
+    except Exception as e:
+        print(f"[!] Cookie khong doc duoc ten acc (co the cookie da chet): {e}")
+        return ""
+
+
+def auto_fill_usernames(accounts, users):
+    """Quet cookie tung pack, hoi Roblox ten acc dang dang nhap, roi tu dien
+    vao cot 3 cua accounts.txt: dmn.nhatdzvcX,roblox://placeID=...,TenAcc
+    (bo qua pack da co ten dung san, chi cap nhat khi thieu hoac bi sai ten)."""
+    print("\n[*] Dang kiem tra cookie tung pack de tu dien ten acc vao accounts.txt...")
+    filled = 0
+    for pkg in accounts:
+        cookie = find_cookie(pkg)
+        if not cookie:
+            print(f"[-] {pkg}: khong tim thay cookie, bo qua.")
+            continue
+        name = fetch_username_from_cookie(cookie)
+        if not name:
+            continue
+        if users.get(pkg, "").lower() == name.lower():
+            print(f"[=] {pkg}: da dung ten ({name}), khong can sua.")
+            continue
+        if write_username(pkg, name):
+            users[pkg] = name
+            detected_users[pkg] = name
+            filled += 1
+            print(f"[+] {pkg} -> {name}")
+    print(f"[*] Da dien/cap nhat ten cho {filled} pack.\n")
 
 
 def roblox_logout(cookie):
@@ -323,6 +411,8 @@ def main():
 
     print(f"[-] Dang tai tong cong {len(accounts)} goi ung dung...")
     print(f"[-] Thu muc quan ly: {FOLDER_NAME}\n")
+
+    auto_fill_usernames(accounts, users)
 
     print("[*] Bat dau mo lan luot tung tab ban dau (Delay 10s moi tab)...")
     for index, (pkg, server_link) in enumerate(accounts.items(), 1):
