@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import sqlite3
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -191,74 +193,134 @@ def find_pkg(username, accounts, users):
     return None
 
 
-COOKIE_RE = re.compile(r"\.ROBLOSECURITY=([^;\"'<>\s]+)")
-
-
-def _sqlite_query(db_path, sql):
-    """Chạy 1 câu sqlite3 qua root, đọc tren file da COPY (/data/local/tmp) de tranh
-    loi 'database is locked' khi app Roblox dang mo file Cookies song song."""
-    tmp = f"/data/local/tmp/_dmn_{os.path.basename(db_path)}_{int(time.time()*1000)}.db"
+def _root_read_bytes(path):
+    """Đọc nguyên 1 file (cần root) bằng 'su -c cat', trả về bytes.
+    Dùng subprocess thay vì os.popen để không bị hỏng dữ liệu nhị phân
+    (os.popen().read() giải mã theo text sẽ làm hỏng byte của file SQLite)."""
     try:
-        os.system(f"su -c \"cp -f '{db_path}' '{tmp}' 2>/dev/null; cp -f '{db_path}-wal' '{tmp}-wal' 2>/dev/null\"")
-        out = os.popen(
-            f"su -c \"sqlite3 '{tmp}' \\\"{sql}\\\" 2>/dev/null\""
-        ).read().strip()
-        return out
+        p = subprocess.run(
+            ["su", "-c", f"cat '{path}' 2>/dev/null"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+        )
+        return p.stdout or b""
+    except Exception:
+        return b""
+
+
+def _sqlite_first_value(db_path, sql):
+    """Lấy file DB (và -wal nếu có) về đúng ngay trong thư mục của tool (khỏi cần
+    quyền root để đọc) rồi dùng module sqlite3 có sẵn của Python để truy vấn.
+    Không phụ thuộc máy có cài sẵn lệnh CLI 'sqlite3' hay không (nhiều máy Android
+    không có lệnh này, khiến cách gọi 'su -c sqlite3 ...' trước đây luôn thất bại
+    âm thầm dù file cookie vẫn tồn tại)."""
+    main_bytes = _root_read_bytes(db_path)
+    if not main_bytes:
+        return None
+    tmp_main = os.path.join(FOLDER_NAME, f"_tmp_{os.path.basename(db_path)}.db")
+    tmp_wal = tmp_main + "-wal"
+    tmp_shm = tmp_main + "-shm"
+    try:
+        with open(tmp_main, "wb") as f:
+            f.write(main_bytes)
+        wal_bytes = _root_read_bytes(db_path + "-wal")
+        if wal_bytes:
+            with open(tmp_wal, "wb") as f:
+                f.write(wal_bytes)
+        conn = sqlite3.connect(tmp_main)
+        try:
+            row = conn.execute(sql).fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"[!] Loi doc SQLite ({db_path}): {e}")
+        return None
     finally:
-        os.system(f"su -c \"rm -f '{tmp}' '{tmp}-wal' '{tmp}-shm' 2>/dev/null\"")
+        for p in (tmp_main, tmp_wal, tmp_shm):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
 
 
 def find_cookie(pkg):
     """Lấy cookie .ROBLOSECURITY của acc đang đăng nhập trong pack (can root).
-    Doc tu DB cookie cua WebView (da xac nhan dung tren may):
-    /data/data/<pkg>/app_webview/Default/Cookies
-    Luon copy file ra truoc roi moi doc bang sqlite3, vi app Roblox co the dang
-    giu khoa (lock) file nay trong khi chay -> doc truc tiep se ra rong/loi."""
+    Doc tu DB cookie cua WebView da xac nhan dung tren may:
+    /data/data/<pkg>/app_webview/Default/Cookies"""
     db = f"/data/data/{pkg}/app_webview/Default/Cookies"
-    try:
-        out = _sqlite_query(db, "select value from cookies where name='.ROBLOSECURITY' order by rowid desc limit 1;")
-        if out:
-            return out
-    except Exception:
-        pass
+    val = _sqlite_first_value(
+        db, "select value from cookies where name='.ROBLOSECURITY' order by rowid desc limit 1;"
+    )
+    if val:
+        return val
 
-    # Du phong: quet toan bo thu muc data cua pack neu khong doc duoc DB tren
-    try:
-        out = os.popen(
-            f"su -c \"grep -raoE '\\.ROBLOSECURITY=[^;\\\"'\\\"'\\\"'<>[:space:]]+' /data/data/{pkg} 2>/dev/null | head -n 1\""
-        ).read()
-        m = COOKIE_RE.search(out)
-        if m:
-            return m.group(1)
-    except Exception:
-        pass
-
-    # Van khong thay: co the Roblox khong luu cookie o dang text thuan trong
-    # WebView DB (app Roblox phan lon la native, khong dung WebView de dang nhap).
-    # In ra cac file co nhac den chu "ROBLOSECURITY" (khong phan biet hoa/thuong,
-    # khong can dau =) de biet no nam o dau, phuc vu chinh lai cach doc sau nay.
+    # Khong doc duoc qua sqlite (vd file rong hoac khong co quyen root): in goi y
+    # cac file co nhac den chu ROBLOSECURITY de biet no nam o dau.
     try:
         hits = os.popen(
             f"su -c \"grep -ril roblosecurity /data/data/{pkg} 2>/dev/null\""
         ).read().strip()
         if hits:
-            print(f"[i] Goi y: thay chu ROBLOSECURITY trong cac file sau cua {pkg} (chua chac dung dinh dang doc duoc):")
+            print(f"[i] Goi y: thay chu ROBLOSECURITY trong cac file sau cua {pkg} (chua doc duoc dung dinh dang):")
             for line in hits.splitlines()[:10]:
                 print(f"      {line}")
         else:
-            print(f"[i] Khong thay chu ROBLOSECURITY o bat ky file nao trong {pkg} -> co the Roblox ma hoa/luu o noi khac (Keystore, native storage).")
+            print(f"[i] Khong thay chu ROBLOSECURITY o bat ky file nao trong {pkg} -> co the chua dang nhap hoac khong co quyen root.")
     except Exception:
         pass
     return ""
 
 
+def _root_write_bytes(path, data):
+    """Ghi de 1 file (thuoc app khac, can root) bang cach pipe du lieu vao 'su -c cat > path'."""
+    try:
+        p = subprocess.run(
+            ["su", "-c", f"cat > '{path}'"],
+            input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+        )
+        return p.returncode == 0
+    except Exception:
+        return False
+
+
 def clear_local_cookie(pkg):
-    """Xoa dong cookie .ROBLOSECURITY ngay trong DB cua pack (best-effort, khong
-    bat loi neu dang bi khoa) de lan mo lai app khong con tai su dung duoc."""
+    """Xoa dong cookie .ROBLOSECURITY ngay trong DB cua pack (best-effort):
+    tai file ve, xoa dong bang module sqlite3 cua Python, ghi de lai file goc
+    qua root, roi xoa -wal/-shm cu de app khong "hoi sinh" lai cookie da xoa.
+    Day la buoc du phong (API logout da lam chet cookie tren server); neu buoc
+    nay that bai cung khong sao, chi la local con luu cookie cu da chet."""
     db = f"/data/data/{pkg}/app_webview/Default/Cookies"
-    os.system(
-        f"su -c \"sqlite3 '{db}' \\\"delete from cookies where name='.ROBLOSECURITY';\\\" 2>/dev/null\""
-    )
+    main_bytes = _root_read_bytes(db)
+    if not main_bytes:
+        return
+    tmp_main = os.path.join(FOLDER_NAME, f"_tmp_del_{os.path.basename(db)}.db")
+    tmp_wal, tmp_shm = tmp_main + "-wal", tmp_main + "-shm"
+    try:
+        with open(tmp_main, "wb") as f:
+            f.write(main_bytes)
+        wal_bytes = _root_read_bytes(db + "-wal")
+        if wal_bytes:
+            with open(tmp_wal, "wb") as f:
+                f.write(wal_bytes)
+        conn = sqlite3.connect(tmp_main)
+        try:
+            conn.execute("delete from cookies where name='.ROBLOSECURITY';")
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(FULL);")
+        finally:
+            conn.close()
+        with open(tmp_main, "rb") as f:
+            new_bytes = f.read()
+        if _root_write_bytes(db, new_bytes):
+            os.system(f"su -c \"rm -f '{db}-wal' '{db}-shm' 2>/dev/null\"")
+    except Exception as e:
+        print(f"[!] Khong xoa duoc cookie local cua {pkg} (khong anh huong toi viec da dang xuat tren server): {e}")
+    finally:
+        for p in (tmp_main, tmp_wal, tmp_shm):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
 
 
 def get_csrf_token():
