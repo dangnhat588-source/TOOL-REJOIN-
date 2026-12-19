@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import re
 import sqlite3
 import subprocess
@@ -19,6 +20,13 @@ WEB_URL = "http://78.154.103.53:10657"
 HOOK_KEY = "dmn-c702179bc43f316f6e316568"
 POLL_INTERVAL = 10  # giây giữa các lần hỏi web xem acc nào đã đủ God
 
+# ===== Tên máy =====
+# Tên máy = tên file *.machine trong thư mục DMN_Tool (bỏ đuôi .machine).
+# Muốn đổi tên máy: đổi tên file, vd "DangNhat One.machine".
+# Phải trùng tên pc mà kaitun báo lên web (phần sau icon 💻).
+MACHINE_FILE_EXT = ".machine"
+DEFAULT_MACHINE_NAME = "may1"
+
 # accounts.txt: mỗi dòng  <pack>,<link server>,<username roblox>
 # username (cột 3) có thể bỏ trống, tool sẽ thử tự đọc từ app Roblox.
 DEFAULT_ACCOUNTS = """dmn.nhatdzvc1,roblox://placeID=2753915549,
@@ -31,6 +39,8 @@ dmn.nhatdzvc6,roblox://placeID=2753915549,
 
 detected_users = {}   # pack -> username tự đọc được
 warned_names = set()  # username đã cảnh báo không tìm thấy pack
+failed_detect = set() # pack đã đọc local thất bại, khỏi thử lại mỗi 10s
+blocked_lookup = False  # bị Roblox 401/429 thì dừng hẳn việc dò cookie
 
 
 def ensure_config_exists():
@@ -48,6 +58,35 @@ def ensure_config_exists():
             print(f"[+] Da tao file cau hinh mac dinh: {CONFIG_FILE}")
         except Exception as e:
             print(f"[!] Loi khi tao file {CONFIG_FILE}: {e}")
+
+    try:
+        has_machine = any(
+            f.endswith(MACHINE_FILE_EXT) for f in os.listdir(FOLDER_NAME)
+        )
+        if not has_machine:
+            path = os.path.join(FOLDER_NAME, DEFAULT_MACHINE_NAME + MACHINE_FILE_EXT)
+            open(path, "w").close()
+            print(f"[+] Da tao file ten may: {path} (doi ten file nay de doi ten may)")
+    except Exception as e:
+        print(f"[!] Khong tao duoc file ten may: {e}")
+
+
+def get_machine_id():
+    """Tên máy = tên file *.machine trong thư mục DMN_Tool (bỏ đuôi .machine)."""
+    try:
+        names = sorted(
+            f for f in os.listdir(FOLDER_NAME) if f.endswith(MACHINE_FILE_EXT)
+        )
+    except Exception:
+        names = []
+    if not names:
+        return DEFAULT_MACHINE_NAME
+    return names[0][: -len(MACHINE_FILE_EXT)].strip() or DEFAULT_MACHINE_NAME
+
+
+def _norm_machine(s):
+    """So tên máy kiểu mềm: bỏ hoa/thường, dấu cách, emoji, ký tự lạ."""
+    return re.sub(r"[^0-9a-z]", "", (s or "").lower())
 
 
 def load_accounts():
@@ -162,23 +201,22 @@ def web_call(path, data=None):
 
 
 def detect_username(pkg):
-    """Cố đọc username Roblox đang đăng nhập trong pack (cần root).
-    Chưa chắc đọc được trên mọi bản Roblox -> nếu lỗi hãy điền cột 3 trong accounts.txt."""
+    """Cố đọc username Roblox đang đăng nhập trong pack từ file local (cần root).
+    Chỉ thử 1 lần / pack; nếu không đọc được hãy điền cột 3 trong accounts.txt."""
     if pkg in detected_users:
         return detected_users[pkg]
-    paths = [
-        f"/data/data/{pkg}/files/appData/LocalStorage/appStorage.json",
-        f"/data/data/{pkg}/app_webview/Default/Local Storage/leveldb",
-    ]
-    for p in paths[:1]:
-        try:
-            out = os.popen(f"su -c 'cat \"{p}\"' 2>/dev/null").read()
-            m = re.search(r'"Username"\s*:\s*"([^"]+)"', out)
-            if m:
-                detected_users[pkg] = m.group(1)
-                return m.group(1)
-        except Exception:
-            pass
+    if pkg in failed_detect:
+        return ""
+    p = f"/data/data/{pkg}/files/appData/LocalStorage/appStorage.json"
+    try:
+        out = os.popen(f"su -c 'cat \"{p}\"' 2>/dev/null").read()
+        m = re.search(r'"Username"\s*:\s*"([^"]+)"', out)
+        if m:
+            detected_users[pkg] = m.group(1)
+            return m.group(1)
+    except Exception:
+        pass
+    failed_detect.add(pkg)
     return ""
 
 
@@ -335,7 +373,9 @@ def get_csrf_token():
 
 
 def fetch_username_from_cookie(cookie):
-    """Hoi Roblox: cookie nay dang dang nhap acc ten gi (de tu dien cot 3)."""
+    """Hoi Roblox: cookie nay dang dang nhap acc ten gi.
+    Tra ve: ten (str) | "" (loi mang / khong co ten) | None (Roblox chan: 401/429/...
+    -> phai DUNG HAN viec kiem tra cookie, khong retry)."""
     req = urllib.request.Request(
         "https://users.roblox.com/v1/users/authenticated",
         headers={"Cookie": f".ROBLOSECURITY={cookie}"},
@@ -344,34 +384,41 @@ def fetch_username_from_cookie(cookie):
         with urllib.request.urlopen(req, timeout=10) as r:
             data = json.loads(r.read().decode())
             return data.get("name") or ""
+    except urllib.error.HTTPError as e:
+        print(f"[!] Roblox tra ve {e.code} -> DUNG kiem tra cookie de tranh bi flag.")
+        return None
     except Exception as e:
-        print(f"[!] Cookie khong doc duoc ten acc (co the cookie da chet): {e}")
+        print(f"[!] Loi mang khi lay ten acc: {e}")
         return ""
 
 
-def auto_fill_usernames(accounts, users):
-    """Quet cookie tung pack, hoi Roblox ten acc dang dang nhap, roi tu dien
-    vao cot 3 cua accounts.txt: dmn.nhatdzvcX,roblox://placeID=...,TenAcc
-    (bo qua pack da co ten dung san, chi cap nhat khi thieu hoac bi sai ten)."""
-    print("\n[*] Dang kiem tra cookie tung pack de tu dien ten acc vao accounts.txt...")
-    filled = 0
+def find_pkg_by_cookie(username, accounts, users):
+    """Chi goi khi co acc du God ma cot 3 / doc local khong ra pack.
+    Do cookie tung pack CHUA BIET TEN, moi pack toi da 1 lan; ten do duoc
+    se luu lai (RAM + cot 3) nen khong bao gio hoi lai."""
+    global blocked_lookup
+    if blocked_lookup:
+        return None
+    name_l = username.lower()
     for pkg in accounts:
+        if users.get(pkg) or pkg in detected_users:
+            continue  # pack nay da biet ten roi -> khong dung cookie
         cookie = find_cookie(pkg)
         if not cookie:
-            print(f"[-] {pkg}: khong tim thay cookie, bo qua.")
             continue
-        name = fetch_username_from_cookie(cookie)
-        if not name:
+        got = fetch_username_from_cookie(cookie)
+        if got is None:  # bi Roblox chan -> dung
+            blocked_lookup = True
+            return None
+        if not got:
             continue
-        if users.get(pkg, "").lower() == name.lower():
-            print(f"[=] {pkg}: da dung ten ({name}), khong can sua.")
-            continue
-        if write_username(pkg, name):
-            users[pkg] = name
-            detected_users[pkg] = name
-            filled += 1
-            print(f"[+] {pkg} -> {name}")
-    print(f"[*] Da dien/cap nhat ten cho {filled} pack.\n")
+        detected_users[pkg] = got
+        write_username(pkg, got)
+        users[pkg] = got
+        if got.lower() == name_l:
+            return pkg
+        time.sleep(random.uniform(3, 6))
+    return None
 
 
 def roblox_logout(cookie):
@@ -426,6 +473,7 @@ def logout_and_stop(pkg):
 
 
 def check_god_accounts(accounts, users):
+    machine_id = get_machine_id()
     try:
         resp = web_call(f"/api/rejoin/pending?key={HOOK_KEY}")
     except Exception as e:
@@ -435,21 +483,36 @@ def check_god_accounts(accounts, users):
         print(f"[!] Web tu choi: {resp.get('error')}")
         return
 
-    for name in resp.get("usernames", []):
+    for item in resp.get("usernames", []):
+        if isinstance(item, dict):
+            name = item.get("username", "")
+            machine = (item.get("machine") or "").strip()
+        else:
+            name, machine = item, ""
+        if not name:
+            continue
+
+        # Acc o may khac -> bo qua, khong dung cookie, khong ack
+        if machine and _norm_machine(machine) != _norm_machine(machine_id):
+            continue
+
         pkg = find_pkg(name, accounts, users)
+        if not pkg:
+            pkg = find_pkg_by_cookie(name, accounts, users)
         if not pkg:
             if name not in warned_names:
                 warned_names.add(name)
                 print(
-                    f"[!] Acc {name} da du God nhung khong biet dang treo o pack nao. "
-                    f"Dien ten acc vao cot 3 trong {CONFIG_FILE} (pack,link,{name})."
+                    f"[!] Acc {name} (may {machine or machine_id}) da du God nhung khong biet "
+                    f"dang treo o pack nao. Dien ten acc vao cot 3 trong {CONFIG_FILE} "
+                    f"(pack,link,{name})."
                 )
             continue
 
         print(f"\n[👑] Acc {name} da du dieu kien God -> dang xuat + tat pack {pkg}")
         logout_and_stop(pkg)
         try:
-            web_call("/api/rejoin/ack", {"key": HOOK_KEY, "username": name})
+            web_call("/api/rejoin/ack", {"key": HOOK_KEY, "username": name, "machine": machine_id})
         except Exception as e:
             print(f"[!] Khong bao duoc web (se thu lai): {e}")
             continue
@@ -472,9 +535,11 @@ def main():
         return
 
     print(f"[-] Dang tai tong cong {len(accounts)} goi ung dung...")
-    print(f"[-] Thu muc quan ly: {FOLDER_NAME}\n")
+    print(f"[-] Thu muc quan ly: {FOLDER_NAME}")
+    print(f"[-] Ten may: {get_machine_id()}\n")
 
-    auto_fill_usernames(accounts, users)
+    # Khong quet cookie luc khoi dong: cookie chi duoc dung khi co acc du God
+    # (xem check_god_accounts -> find_pkg_by_cookie / logout_and_stop).
 
     print("[*] Bat dau mo lan luot tung tab ban dau (Delay 10s moi tab)...")
     for index, (pkg, server_link) in enumerate(accounts.items(), 1):
