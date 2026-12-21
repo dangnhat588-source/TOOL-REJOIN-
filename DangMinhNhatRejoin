@@ -451,9 +451,43 @@ def roblox_logout(cookie):
         return False
 
 
+def roblox_logout_all(cookie):
+    """Dang xuat moi thiet bi. Tra ve True neu thanh cong ca 2 buoc."""
+    url = "https://auth.roblox.com/v1/logoutfromallsessionsandreauthenticate"
+    headers = {"Cookie": f".ROBLOSECURITY={cookie}"}
+
+    for _ in range(2):  # lan 1 lay CSRF token, lan 2 goi that
+        req = urllib.request.Request(url, data=b"", method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                set_cookies = r.headers.get_all("Set-Cookie") or []
+            break
+        except urllib.error.HTTPError as e:
+            token = e.headers.get("x-csrf-token")
+            if e.code == 403 and token and "X-CSRF-TOKEN" not in headers:
+                headers["X-CSRF-TOKEN"] = token
+                continue
+            print(f"[!] Dang xuat tat ca thiet bi loi {e.code}")
+            return False
+        except Exception as e:
+            print(f"[!] Loi goi API dang xuat tat ca: {e}")
+            return False
+    else:
+        return False
+
+    # Roblox cap cookie moi cho phien hien tai -> huy not cookie nay
+    for c in set_cookies:
+        m = re.search(r"\.ROBLOSECURITY=([^;]+)", c)
+        if m and m.group(1):
+            return roblox_logout(m.group(1))
+
+    print("[!] Khong nhan duoc cookie moi, phien hien tai co the con song.")
+    return False
+
+
 def logout_and_stop(pkg):
-    """Lay cookie .ROBLOSECURITY cua pack, goi API Roblox de dang xuat that su (cookie chet
-    tren server). KHONG goi am force-stop o day: nhieu pack dmn.nhatdzvcN tren may ban
+    """Lay cookie .ROBLOSECURITY cua pack, goi API Roblox de dang xuat moi thiet bi
+    (cookie chet tren server). KHONG goi am force-stop o day: nhieu pack dmn.nhatdzvcN tren may ban
     co the dang chay chung 1 tien trinh/engine (vd dung app clone/parallel), nen force-stop
     1 pack co the lam chet luon cac pack khac dang treo. Thay vi tat tien trinh, tool chi:
       1) Lam chet cookie tren server Roblox (dang xuat that su, khong phai pm clear).
@@ -464,8 +498,11 @@ def logout_and_stop(pkg):
     anh huong pack khac), bao lai de minh them lenh am force-stop rieng cho pack nay."""
     cookie = find_cookie(pkg)
     if cookie:
-        ok = roblox_logout(cookie)
-        print(f"[-] Dang xuat qua API Roblox: {'OK - cookie da chet' if ok else 'THAT BAI - cookie co the con song'}")
+        ok = roblox_logout_all(cookie)
+        if not ok:
+            print("[!] Khong dang xuat duoc tat ca, thu dang xuat phien hien tai...")
+            roblox_logout(cookie)
+        print(f"[-] Dang xuat moi thiet bi: {'OK' if ok else 'THAT BAI - thiet bi khac co the con dang nhap'}")
         clear_local_cookie(pkg)
     else:
         print(f"[!] Khong tim thay cookie .ROBLOSECURITY trong {pkg}, khong dang xuat duoc qua API.")
