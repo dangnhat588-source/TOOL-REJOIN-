@@ -8,75 +8,48 @@ import time
 import urllib.error
 import urllib.request
 
-DOWNLOAD_DIR = "/storage/emulated/0/Download"
-FOLDER_NAME = os.path.join(DOWNLOAD_DIR, "DMN_Tool")
+FOLDER_NAME = "/storage/emulated/0/Download/DMN_Tool"
 CONFIG_FILE = os.path.join(FOLDER_NAME, "accounts.txt")
-
 RESTART_INTERVAL = 39999999600
 SEQUENTIAL_DELAY = 10
 
-# ===== Kết nối web (khớp với kaitun_autogod.lua / main.py) =====
+# ===== Ket noi web (khop voi main.py) =====
 WEB_URL = "http://78.154.103.53:10657"
 HOOK_KEY = "dmn-c702179bc43f316f6e316568"
-POLL_INTERVAL = 10  # giây giữa các lần hỏi web xem acc nào đã đủ God
+COOKIE_KEY = "ck-e57884b434ab82937426d3aca437db6e5389de8c9d25eeb2"  # phai giong COOKIE_KEY trong main.py
+POLL_INTERVAL = 10
 
-# ===== Tên máy =====
-# Tên máy = tên file *.machine trong thư mục DMN_Tool (bỏ đuôi .machine).
-# Muốn đổi tên máy: đổi tên file, vd "DangNhat One.machine".
-# Phải trùng tên pc mà kaitun báo lên web (phần sau icon 💻).
+# Ten may = ten file *.machine trong thu muc DMN_Tool
 MACHINE_FILE_EXT = ".machine"
 DEFAULT_MACHINE_NAME = "may1"
 
-# accounts.txt: mỗi dòng  <pack>,<link server>,<username roblox>
-# username (cột 3) có thể bỏ trống, tool sẽ thử tự đọc từ app Roblox.
-DEFAULT_ACCOUNTS = """dmn.nhatdzvc1,roblox://placeID=2753915549,
-dmn.nhatdzvc2,roblox://placeID=2753915549,
-dmn.nhatdzvc3,roblox://placeID=2753915549,
-dmn.nhatdzvc4,roblox://placeID=2753915549,
-dmn.nhatdzvc5,roblox://placeID=2753915549,
-dmn.nhatdzvc6,roblox://placeID=2753915549,
-"""
+# accounts.txt: <pack>,<link server>,<username roblox>
+DEFAULT_ACCOUNTS = "".join(f"dmn.nhatdzvc{i},roblox://placeID=2753915549,\n" for i in range(1, 7))
 
-detected_users = {}   # pack -> username tự đọc được
-warned_names = set()  # username đã cảnh báo không tìm thấy pack
-failed_detect = set() # pack đã đọc local thất bại, khỏi thử lại mỗi 10s
-blocked_lookup = False  # bị Roblox 401/429 thì dừng hẳn việc dò cookie
+detected_users = {}
+warned_names = set()
+failed_detect = set()
+blocked_lookup = False
 
 
 def ensure_config_exists():
-    if not os.path.exists(FOLDER_NAME):
-        try:
-            os.makedirs(FOLDER_NAME, exist_ok=True)
-            print(f"[+] Da tao thu muc quan ly: {FOLDER_NAME}")
-        except Exception as e:
-            print(f"[!] Loi khi tao thu muc {FOLDER_NAME}: {e}")
-
-    if not os.path.exists(CONFIG_FILE):
-        try:
+    try:
+        os.makedirs(FOLDER_NAME, exist_ok=True)
+        if not os.path.exists(CONFIG_FILE):
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 f.write(DEFAULT_ACCOUNTS)
-            print(f"[+] Da tao file cau hinh mac dinh: {CONFIG_FILE}")
-        except Exception as e:
-            print(f"[!] Loi khi tao file {CONFIG_FILE}: {e}")
-
-    try:
-        has_machine = any(
-            f.endswith(MACHINE_FILE_EXT) for f in os.listdir(FOLDER_NAME)
-        )
-        if not has_machine:
+            print(f"[+] Da tao file cau hinh: {CONFIG_FILE}")
+        if not any(f.endswith(MACHINE_FILE_EXT) for f in os.listdir(FOLDER_NAME)):
             path = os.path.join(FOLDER_NAME, DEFAULT_MACHINE_NAME + MACHINE_FILE_EXT)
             open(path, "w").close()
-            print(f"[+] Da tao file ten may: {path} (doi ten file nay de doi ten may)")
+            print(f"[+] Da tao file ten may: {path}")
     except Exception as e:
-        print(f"[!] Khong tao duoc file ten may: {e}")
+        print(f"[!] Loi tao cau hinh: {e}")
 
 
 def get_machine_id():
-    """Tên máy = tên file *.machine trong thư mục DMN_Tool (bỏ đuôi .machine)."""
     try:
-        names = sorted(
-            f for f in os.listdir(FOLDER_NAME) if f.endswith(MACHINE_FILE_EXT)
-        )
+        names = sorted(f for f in os.listdir(FOLDER_NAME) if f.endswith(MACHINE_FILE_EXT))
     except Exception:
         names = []
     if not names:
@@ -85,12 +58,10 @@ def get_machine_id():
 
 
 def _norm_machine(s):
-    """So tên máy kiểu mềm: bỏ hoa/thường, dấu cách, emoji, ký tự lạ."""
     return re.sub(r"[^0-9a-z]", "", (s or "").lower())
 
 
 def load_accounts():
-    """Trả về (accounts {pack: link}, users {pack: username})."""
     accounts, users = {}, {}
     if os.path.exists(CONFIG_FILE):
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
@@ -98,7 +69,6 @@ def load_accounts():
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
-
                 user = ""
                 if "," in line:
                     parts = line.split(",", maxsplit=2)
@@ -109,20 +79,17 @@ def load_accounts():
                     parts = line.split("=", maxsplit=1)
                 else:
                     continue
-
-                pkg = parts[0].strip()
+                pkg = parts[0].strip().split()
                 link = parts[1].strip()
-                pkg = pkg.split()[0]
-
                 if pkg and link:
-                    accounts[pkg] = link
+                    accounts[pkg[0]] = link
                     if user:
-                        users[pkg] = user
+                        users[pkg[0]] = user
     return accounts, users
 
 
-def disable_account(pkg):
-    """Comment dòng của pack trong accounts.txt để không bị mở lại."""
+def _edit_line(pkg, change):
+    """Sua dong cua pkg trong accounts.txt bang ham change(dong_cu) -> dong_moi."""
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             lines = f.read().splitlines()
@@ -130,70 +97,41 @@ def disable_account(pkg):
         for line in lines:
             raw = line.strip()
             if raw and not raw.startswith("#") and re.split(r"[,=\s]", raw, maxsplit=1)[0] == pkg:
-                out.append("# [GOD - da dang xuat] " + raw)
-            else:
-                out.append(line)
+                line = change(raw)
+            out.append(line)
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             f.write("\n".join(out) + "\n")
     except Exception as e:
         print(f"[!] Khong sua duoc {CONFIG_FILE}: {e}")
 
 
+def disable_account(pkg):
+    _edit_line(pkg, lambda raw: "# [GOD - da dang xuat] " + raw)
+
+
 def write_username(pkg, username):
-    """Ghi/cap nhat ten acc (cot 3) cho dong cua pkg trong accounts.txt,
-    giu nguyen pack + link, chi them/doi ten o cuoi dong:
-    dmn.nhatdzvcX,roblox://placeID=...,TenAcc"""
-    try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            lines = f.read().splitlines()
-        out, changed = [], False
-        for line in lines:
-            raw = line.strip()
-            if raw and not raw.startswith("#") and re.split(r"[,=\s]", raw, maxsplit=1)[0] == pkg:
-                if "," in raw:
-                    parts = raw.split(",", maxsplit=2)
-                    link = parts[1].strip() if len(parts) > 1 else ""
-                elif "=" in raw:
-                    link = raw.split("=", maxsplit=1)[1].strip()
-                else:
-                    link = ""
-                out.append(f"{pkg},{link},{username}")
-                changed = True
-            else:
-                out.append(line)
-        if changed:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                f.write("\n".join(out) + "\n")
-        return changed
-    except Exception as e:
-        print(f"[!] Khong ghi duoc ten acc cho {pkg}: {e}")
-        return False
+    def change(raw):
+        if "," in raw:
+            link = raw.split(",", 2)[1].strip()
+        else:
+            link = raw.split("=", 1)[1].strip() if "=" in raw else ""
+        return f"{pkg},{link},{username}"
+    _edit_line(pkg, change)
 
 
 def kill_and_open_tab(pkg, server_link):
-    print(f"\n[🔄] Xu ly goi: {pkg}")
-
-    print(f"[-] Dang tat hoan toan ung dung {pkg}...")
+    print(f"\n[*] Mo lai goi: {pkg}")
     os.system(f"su -c 'am force-stop {pkg}'")
     time.sleep(3)
-
-    print(f"[+] Dang mo lai app {pkg} kem link server...")
-    cmd = (
-        "su -c 'am start -W -a android.intent.action.VIEW -d"
-        f' "{server_link}" {pkg}\''
-    )
-    os.system(cmd)
-
+    os.system(f"su -c 'am start -W -a android.intent.action.VIEW -d \"{server_link}\" {pkg}'")
     time.sleep(2)
-    print(f"[+] Da hoan tat mo lai cho {pkg}")
+    print(f"[+] Da mo lai {pkg}")
 
 
-# ===================== Kết hợp với web =====================
 def web_call(path, data=None):
-    url = WEB_URL + path
     body = json.dumps(data).encode() if data is not None else None
     req = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/json"},
+        WEB_URL + path, data=body, headers={"Content-Type": "application/json"},
         method="POST" if data is not None else "GET",
     )
     with urllib.request.urlopen(req, timeout=10) as r:
@@ -201,21 +139,16 @@ def web_call(path, data=None):
 
 
 def detect_username(pkg):
-    """Cố đọc username Roblox đang đăng nhập trong pack từ file local (cần root).
-    Chỉ thử 1 lần / pack; nếu không đọc được hãy điền cột 3 trong accounts.txt."""
     if pkg in detected_users:
         return detected_users[pkg]
     if pkg in failed_detect:
         return ""
     p = f"/data/data/{pkg}/files/appData/LocalStorage/appStorage.json"
-    try:
-        out = os.popen(f"su -c 'cat \"{p}\"' 2>/dev/null").read()
-        m = re.search(r'"Username"\s*:\s*"([^"]+)"', out)
-        if m:
-            detected_users[pkg] = m.group(1)
-            return m.group(1)
-    except Exception:
-        pass
+    out = _root_read_bytes(p).decode(errors="ignore")
+    m = re.search(r'"Username"\s*:\s*"([^"]+)"', out)
+    if m:
+        detected_users[pkg] = m.group(1)
+        return m.group(1)
     failed_detect.add(pkg)
     return ""
 
@@ -232,182 +165,128 @@ def find_pkg(username, accounts, users):
 
 
 def _root_read_bytes(path):
-    """Đọc nguyên 1 file (cần root) bằng 'su -c cat', trả về bytes.
-    Dùng subprocess thay vì os.popen để không bị hỏng dữ liệu nhị phân
-    (os.popen().read() giải mã theo text sẽ làm hỏng byte của file SQLite)."""
     try:
-        p = subprocess.run(
-            ["su", "-c", f"cat '{path}' 2>/dev/null"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
-        )
+        p = subprocess.run(["su", "-c", f"cat '{path}' 2>/dev/null"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
         return p.stdout or b""
     except Exception:
         return b""
 
 
-def _sqlite_first_value(db_path, sql):
-    """Lấy file DB (và -wal nếu có) về đúng ngay trong thư mục của tool (khỏi cần
-    quyền root để đọc) rồi dùng module sqlite3 có sẵn của Python để truy vấn.
-    Không phụ thuộc máy có cài sẵn lệnh CLI 'sqlite3' hay không (nhiều máy Android
-    không có lệnh này, khiến cách gọi 'su -c sqlite3 ...' trước đây luôn thất bại
-    âm thầm dù file cookie vẫn tồn tại)."""
-    main_bytes = _root_read_bytes(db_path)
-    if not main_bytes:
-        return None
-    tmp_main = os.path.join(FOLDER_NAME, f"_tmp_{os.path.basename(db_path)}.db")
-    tmp_wal = tmp_main + "-wal"
-    tmp_shm = tmp_main + "-shm"
-    try:
-        with open(tmp_main, "wb") as f:
-            f.write(main_bytes)
-        wal_bytes = _root_read_bytes(db_path + "-wal")
-        if wal_bytes:
-            with open(tmp_wal, "wb") as f:
-                f.write(wal_bytes)
-        conn = sqlite3.connect(tmp_main)
-        try:
-            row = conn.execute(sql).fetchone()
-            return row[0] if row else None
-        finally:
-            conn.close()
-    except Exception as e:
-        print(f"[!] Loi doc SQLite ({db_path}): {e}")
-        return None
-    finally:
-        for p in (tmp_main, tmp_wal, tmp_shm):
-            try:
-                os.remove(p)
-            except Exception:
-                pass
-
-
-def find_cookie(pkg):
-    """Lấy cookie .ROBLOSECURITY của acc đang đăng nhập trong pack (can root).
-    Doc tu DB cookie cua WebView da xac nhan dung tren may:
-    /data/data/<pkg>/app_webview/Default/Cookies"""
-    db = f"/data/data/{pkg}/app_webview/Default/Cookies"
-    val = _sqlite_first_value(
-        db, "select value from cookies where name='.ROBLOSECURITY' order by rowid desc limit 1;"
-    )
-    if val:
-        return val
-
-    # Khong doc duoc qua sqlite (vd file rong hoac khong co quyen root): in goi y
-    # cac file co nhac den chu ROBLOSECURITY de biet no nam o dau.
-    try:
-        hits = os.popen(
-            f"su -c \"grep -ril roblosecurity /data/data/{pkg} 2>/dev/null\""
-        ).read().strip()
-        if hits:
-            print(f"[i] Goi y: thay chu ROBLOSECURITY trong cac file sau cua {pkg} (chua doc duoc dung dinh dang):")
-            for line in hits.splitlines()[:10]:
-                print(f"      {line}")
-        else:
-            print(f"[i] Khong thay chu ROBLOSECURITY o bat ky file nao trong {pkg} -> co the chua dang nhap hoac khong co quyen root.")
-    except Exception:
-        pass
-    return ""
-
-
 def _root_write_bytes(path, data):
-    """Ghi de 1 file (thuoc app khac, can root) bang cach pipe du lieu vao 'su -c cat > path'."""
     try:
-        p = subprocess.run(
-            ["su", "-c", f"cat > '{path}'"],
-            input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
-        )
+        p = subprocess.run(["su", "-c", f"cat > '{path}'"], input=data,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
         return p.returncode == 0
     except Exception:
         return False
 
 
-def clear_local_cookie(pkg):
-    """Xoa dong cookie .ROBLOSECURITY ngay trong DB cua pack (best-effort):
-    tai file ve, xoa dong bang module sqlite3 cua Python, ghi de lai file goc
-    qua root, roi xoa -wal/-shm cu de app khong "hoi sinh" lai cookie da xoa.
-    Day la buoc du phong (API logout da lam chet cookie tren server); neu buoc
-    nay that bai cung khong sao, chi la local con luu cookie cu da chet."""
+def _with_cookie_db(pkg, action, save=False):
+    """Chep DB cookie cua pack ve, chay action(conn), ghi lai neu save=True."""
     db = f"/data/data/{pkg}/app_webview/Default/Cookies"
     main_bytes = _root_read_bytes(db)
     if not main_bytes:
-        return
-    tmp_main = os.path.join(FOLDER_NAME, f"_tmp_del_{os.path.basename(db)}.db")
-    tmp_wal, tmp_shm = tmp_main + "-wal", tmp_main + "-shm"
+        return None
+    tmp = os.path.join(FOLDER_NAME, "_tmp_cookie.db")
     try:
-        with open(tmp_main, "wb") as f:
+        with open(tmp, "wb") as f:
             f.write(main_bytes)
-        wal_bytes = _root_read_bytes(db + "-wal")
-        if wal_bytes:
-            with open(tmp_wal, "wb") as f:
-                f.write(wal_bytes)
-        conn = sqlite3.connect(tmp_main)
+        wal = _root_read_bytes(db + "-wal")
+        if wal:
+            with open(tmp + "-wal", "wb") as f:
+                f.write(wal)
+        conn = sqlite3.connect(tmp)
         try:
-            conn.execute("delete from cookies where name='.ROBLOSECURITY';")
-            conn.commit()
-            conn.execute("PRAGMA wal_checkpoint(FULL);")
+            result = action(conn)
+            if save:
+                conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(FULL)")
         finally:
             conn.close()
-        with open(tmp_main, "rb") as f:
-            new_bytes = f.read()
-        if _root_write_bytes(db, new_bytes):
-            os.system(f"su -c \"rm -f '{db}-wal' '{db}-shm' 2>/dev/null\"")
+        if save:
+            with open(tmp, "rb") as f:
+                data = f.read()
+            if not _root_write_bytes(db, data):
+                return None
+            os.system(f"su -c \"rm -f '{db}-wal' '{db}-shm'\"")
+        return result
     except Exception as e:
-        print(f"[!] Khong xoa duoc cookie local cua {pkg} (khong anh huong toi viec da dang xuat tren server): {e}")
+        print(f"[!] Loi DB cookie cua {pkg}: {e}")
+        return None
     finally:
-        for p in (tmp_main, tmp_wal, tmp_shm):
-            try:
+        for p in (tmp, tmp + "-wal", tmp + "-shm"):
+            if os.path.exists(p):
                 os.remove(p)
-            except Exception:
-                pass
 
 
-def get_csrf_token():
-    req = urllib.request.Request("https://auth.roblox.com/v2/logout", method="POST")
-    try:
-        urllib.request.urlopen(req, timeout=10)
-    except urllib.error.HTTPError as e:
-        return e.headers.get("x-csrf-token")
-    except Exception:
-        pass
-    return None
+def find_cookie(pkg):
+    def action(conn):
+        row = conn.execute("select value from cookies where name='.ROBLOSECURITY' "
+                           "order by rowid desc limit 1").fetchone()
+        return row[0] if row else ""
+    return _with_cookie_db(pkg, action) or ""
 
 
-def fetch_username_from_cookie(cookie):
-    """Hoi Roblox: cookie nay dang dang nhap acc ten gi.
-    Tra ve: ten (str) | "" (loi mang / khong co ten) | None (Roblox chan: 401/429/...
-    -> phai DUNG HAN viec kiem tra cookie, khong retry)."""
-    req = urllib.request.Request(
-        "https://users.roblox.com/v1/users/authenticated",
-        headers={"Cookie": f".ROBLOSECURITY={cookie}"},
-    )
+def clear_local_cookie(pkg):
+    def action(conn):
+        conn.execute("delete from cookies where name='.ROBLOSECURITY'")
+        return True
+    _with_cookie_db(pkg, action, save=True)
+
+
+def set_local_cookie(pkg, cookie):
+    """App phai duoc tat truoc khi goi."""
+    def action(conn):
+        now = int((time.time() + 11644473600) * 1000000)
+        known = {
+            "creation_utc": now, "last_access_utc": now, "last_update_utc": now,
+            "expires_utc": now + 365 * 86400 * 1000000,
+            "host_key": ".roblox.com", "name": ".ROBLOSECURITY",
+            "value": cookie, "encrypted_value": b"", "path": "/",
+            "is_secure": 1, "is_httponly": 1, "has_expires": 1,
+            "is_persistent": 1, "priority": 1, "samesite": -1,
+            "source_scheme": 2, "source_port": 443,
+        }
+        row = {}
+        for _, col, ctype, *_ in conn.execute("PRAGMA table_info(cookies)").fetchall():
+            empty = b"" if "BLOB" in ctype.upper() else ("" if "TEXT" in ctype.upper() else 0)
+            row[col] = known.get(col, empty)
+        conn.execute("delete from cookies where name='.ROBLOSECURITY'")
+        conn.execute(f"insert into cookies ({','.join(row)}) values ({','.join('?' * len(row))})",
+                     list(row.values()))
+        return True
+    return bool(_with_cookie_db(pkg, action, save=True))
+
+
+def check_cookie(cookie):
+    """(ten, "ok") | (None, "die") | (None, "stop")."""
+    req = urllib.request.Request("https://users.roblox.com/v1/users/authenticated",
+                                 headers={"Cookie": f".ROBLOSECURITY={cookie}"})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
-            data = json.loads(r.read().decode())
-            return data.get("name") or ""
+            name = json.loads(r.read().decode()).get("name")
+            return (name, "ok") if name else (None, "stop")
     except urllib.error.HTTPError as e:
-        print(f"[!] Roblox tra ve {e.code} -> DUNG kiem tra cookie de tranh bi flag.")
-        return None
+        print(f"[!] Roblox tra ve {e.code}")
+        return None, "die" if e.code == 401 else "stop"
     except Exception as e:
-        print(f"[!] Loi mang khi lay ten acc: {e}")
-        return ""
+        print(f"[!] Loi mang: {e}")
+        return None, "stop"
 
 
 def find_pkg_by_cookie(username, accounts, users):
-    """Chi goi khi co acc du God ma cot 3 / doc local khong ra pack.
-    Do cookie tung pack CHUA BIET TEN, moi pack toi da 1 lan; ten do duoc
-    se luu lai (RAM + cot 3) nen khong bao gio hoi lai."""
     global blocked_lookup
     if blocked_lookup:
         return None
-    name_l = username.lower()
     for pkg in accounts:
         if users.get(pkg) or pkg in detected_users:
-            continue  # pack nay da biet ten roi -> khong dung cookie
+            continue
         cookie = find_cookie(pkg)
         if not cookie:
             continue
-        got = fetch_username_from_cookie(cookie)
-        if got is None:  # bi Roblox chan -> dung
+        got, status = check_cookie(cookie)
+        if status == "stop":
             blocked_lookup = True
             return None
         if not got:
@@ -415,98 +294,98 @@ def find_pkg_by_cookie(username, accounts, users):
         detected_users[pkg] = got
         write_username(pkg, got)
         users[pkg] = got
-        if got.lower() == name_l:
+        if got.lower() == username.lower():
             return pkg
         time.sleep(random.uniform(3, 6))
     return None
 
 
-def roblox_logout(cookie):
-    """Gọi thẳng API logout của Roblox bằng cookie -> cookie chết thật sự, không chỉ xóa local."""
+def _post_with_csrf(url, cookie):
+    """POST len Roblox, tu lay X-CSRF-TOKEN. Tra ve headers neu thanh cong, nguoc lai None."""
     headers = {"Cookie": f".ROBLOSECURITY={cookie}"}
-    req = urllib.request.Request("https://auth.roblox.com/v2/logout", method="POST", headers=headers)
-    token = None
-    try:
-        urllib.request.urlopen(req, timeout=10)
-        return True
-    except urllib.error.HTTPError as e:
-        if e.code == 403:
-            token = e.headers.get("x-csrf-token")
-    except Exception as e:
-        print(f"[!] Loi goi API logout: {e}")
-        return False
-
-    if not token:
-        return False
-    headers["X-CSRF-TOKEN"] = token
-    req2 = urllib.request.Request("https://auth.roblox.com/v2/logout", method="POST", headers=headers)
-    try:
-        resp = urllib.request.urlopen(req2, timeout=10)
-        return 200 <= resp.status < 300
-    except urllib.error.HTTPError as e:
-        print(f"[!] API logout tra ve loi {e.code}")
-        return False
-    except Exception as e:
-        print(f"[!] Loi goi API logout: {e}")
-        return False
-
-
-def roblox_logout_all(cookie):
-    """Dang xuat moi thiet bi. Tra ve True neu thanh cong ca 2 buoc."""
-    url = "https://auth.roblox.com/v1/logoutfromallsessionsandreauthenticate"
-    headers = {"Cookie": f".ROBLOSECURITY={cookie}"}
-
-    for _ in range(2):  # lan 1 lay CSRF token, lan 2 goi that
+    for _ in range(2):
         req = urllib.request.Request(url, data=b"", method="POST", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
-                set_cookies = r.headers.get_all("Set-Cookie") or []
-            break
+                return r.headers
         except urllib.error.HTTPError as e:
             token = e.headers.get("x-csrf-token")
             if e.code == 403 and token and "X-CSRF-TOKEN" not in headers:
                 headers["X-CSRF-TOKEN"] = token
                 continue
-            print(f"[!] Dang xuat tat ca thiet bi loi {e.code}")
-            return False
+            print(f"[!] API logout loi {e.code}")
+            return None
         except Exception as e:
-            print(f"[!] Loi goi API dang xuat tat ca: {e}")
-            return False
-    else:
+            print(f"[!] Loi goi API logout: {e}")
+            return None
+    return None
+
+
+def roblox_logout(cookie):
+    return _post_with_csrf("https://auth.roblox.com/v2/logout", cookie) is not None
+
+
+def roblox_logout_all(cookie):
+    headers = _post_with_csrf(
+        "https://auth.roblox.com/v1/logoutfromallsessionsandreauthenticate", cookie)
+    if headers is None:
         return False
-
-    # Roblox cap cookie moi cho phien hien tai -> huy not cookie nay
-    for c in set_cookies:
+    for c in headers.get_all("Set-Cookie") or []:
         m = re.search(r"\.ROBLOSECURITY=([^;]+)", c)
-        if m and m.group(1):
+        if m:
             return roblox_logout(m.group(1))
-
     print("[!] Khong nhan duoc cookie moi, phien hien tai co the con song.")
     return False
 
 
 def logout_and_stop(pkg):
-    """Lay cookie .ROBLOSECURITY cua pack, goi API Roblox de dang xuat moi thiet bi
-    (cookie chet tren server). KHONG goi am force-stop o day: nhieu pack dmn.nhatdzvcN tren may ban
-    co the dang chay chung 1 tien trinh/engine (vd dung app clone/parallel), nen force-stop
-    1 pack co the lam chet luon cac pack khac dang treo. Thay vi tat tien trinh, tool chi:
-      1) Lam chet cookie tren server Roblox (dang xuat that su, khong phai pm clear).
-      2) Xoa luon cookie o local de app khong con tu dang nhap lai duoc.
-      3) Loai pack nay khoi vong rejoin (ham disable_account goi sau khi gui o check_god_accounts)
-         -> app se khong bi mo lai / lam moi nua, coi nhu da "tat" khoi quy trinh farm.
-    Neu may ban xac nhan cac pack la tien trinh HOAN TOAN doc lap (force-stop 1 pack khong
-    anh huong pack khac), bao lai de minh them lenh am force-stop rieng cho pack nay."""
+    """Tra ve True neu logout thanh cong."""
     cookie = find_cookie(pkg)
-    if cookie:
-        ok = roblox_logout_all(cookie)
-        if not ok:
-            print("[!] Khong dang xuat duoc tat ca, thu dang xuat phien hien tai...")
-            roblox_logout(cookie)
-        print(f"[-] Dang xuat moi thiet bi: {'OK' if ok else 'THAT BAI - thiet bi khac co the con dang nhap'}")
-        clear_local_cookie(pkg)
-    else:
-        print(f"[!] Khong tim thay cookie .ROBLOSECURITY trong {pkg}, khong dang xuat duoc qua API.")
-    print(f"[-] Khong force-stop {pkg} (tranh anh huong pack khac) - se loai khoi vong rejoin ngay sau day.")
+    if not cookie:
+        print(f"[!] Khong tim thay cookie trong {pkg}")
+        return False
+    done = roblox_logout_all(cookie)
+    if not done:
+        print("[!] Khong dang xuat duoc tat ca, thu dang xuat phien hien tai...")
+        done = roblox_logout(cookie)
+    clear_local_cookie(pkg)
+    return done
+
+
+def _cookie_api(**data):
+    return web_call("/api/rejoin/cookie", {"key": COOKIE_KEY, **data})
+
+
+def load_new_account(pkg, server_link):
+    """Lay acc co cookie tu web, nap vao pack va mo game."""
+    try:
+        while True:
+            acc = _cookie_api(action="take").get("account")
+            if not acc:
+                print("[!] Web khong con acc co cookie o tab Acc.")
+                return False
+            cookie, name = acc["cookie"], acc["username"]
+            real, status = check_cookie(cookie)
+            if status == "die" or (status == "ok" and real.lower() != name.lower()):
+                print(f"[!] Cookie cua {name} khong dung duoc, lay acc khac.")
+                _cookie_api(action="die", id=acc["id"])
+                continue
+            if status == "ok":
+                os.system(f"su -c 'am force-stop {pkg}'")
+                time.sleep(3)
+                if set_local_cookie(pkg, cookie):
+                    break
+            _cookie_api(action="release", id=acc["id"])
+            return False
+    except Exception as e:
+        print(f"[!] Khong lay duoc cookie tu web: {e}")
+        return False
+    write_username(pkg, name)
+    detected_users[pkg] = name
+    failed_detect.discard(pkg)
+    kill_and_open_tab(pkg, server_link)
+    print(f"[+] Da nap acc moi {name} vao {pkg}")
+    return True
 
 
 def check_god_accounts(accounts, users):
@@ -519,122 +398,73 @@ def check_god_accounts(accounts, users):
     if not resp.get("ok"):
         print(f"[!] Web tu choi: {resp.get('error')}")
         return
-
     for item in resp.get("usernames", []):
         if isinstance(item, dict):
-            name = item.get("username", "")
-            machine = (item.get("machine") or "").strip()
+            name, machine = item.get("username", ""), (item.get("machine") or "").strip()
         else:
             name, machine = item, ""
-        if not name:
+        if not name or (machine and _norm_machine(machine) != _norm_machine(machine_id)):
             continue
-
-        # Acc o may khac -> bo qua, khong dung cookie, khong ack
-        if machine and _norm_machine(machine) != _norm_machine(machine_id):
-            continue
-
-        pkg = find_pkg(name, accounts, users)
-        if not pkg:
-            pkg = find_pkg_by_cookie(name, accounts, users)
+        pkg = find_pkg(name, accounts, users) or find_pkg_by_cookie(name, accounts, users)
         if not pkg:
             if name not in warned_names:
                 warned_names.add(name)
-                print(
-                    f"[!] Acc {name} (may {machine or machine_id}) da du God nhung khong biet "
-                    f"dang treo o pack nao. Dien ten acc vao cot 3 trong {CONFIG_FILE} "
-                    f"(pack,link,{name})."
-                )
+                print(f"[!] Acc {name} da du God nhung khong biet o pack nao. "
+                      f"Dien ten vao cot 3 trong {CONFIG_FILE}")
             continue
-
-        print(f"\n[👑] Acc {name} da du dieu kien God -> dang xuat + tat pack {pkg}")
-        logout_and_stop(pkg)
+        print(f"\n[*] Acc {name} du God -> dang xuat khoi {pkg}")
+        logged_out = logout_and_stop(pkg)
         try:
             web_call("/api/rejoin/ack", {"key": HOOK_KEY, "username": name, "machine": machine_id})
         except Exception as e:
             print(f"[!] Khong bao duoc web (se thu lai): {e}")
             continue
-        disable_account(pkg)
+        if not (logged_out and load_new_account(pkg, accounts[pkg])):
+            disable_account(pkg)
         print(f"[+] Xong {name} / {pkg}\n")
 
 
 def main():
-    print("==========================================")
-    print("           TOOL AUTO-RESTART DMN")
-    print("==========================================")
-
+    print("=========== TOOL AUTO-RESTART DMN ===========")
     ensure_config_exists()
-
     accounts, users = load_accounts()
     if not accounts:
-        print(
-            f"[!] File {CONFIG_FILE} chua co tai khoan nao. Vui long dien thong tin va chay lai."
-        )
+        print(f"[!] File {CONFIG_FILE} chua co tai khoan nao.")
         return
+    print(f"[-] {len(accounts)} goi | Ten may: {get_machine_id()}")
 
-    print(f"[-] Dang tai tong cong {len(accounts)} goi ung dung...")
-    print(f"[-] Thu muc quan ly: {FOLDER_NAME}")
-    print(f"[-] Ten may: {get_machine_id()}\n")
-
-    # Khong quet cookie luc khoi dong: cookie chi duoc dung khi co acc du God
-    # (xem check_god_accounts -> find_pkg_by_cookie / logout_and_stop).
-
-    print("[*] Bat dau mo lan luot tung tab ban dau (Delay 10s moi tab)...")
     for index, (pkg, server_link) in enumerate(accounts.items(), 1):
         print(f"\n--- Tab {index}/{len(accounts)} ---")
         kill_and_open_tab(pkg, server_link)
+        time.sleep(SEQUENTIAL_DELAY if index < len(accounts) else 3)
 
-        if index < len(accounts):
-            print(
-                f"[*] Dang doi {SEQUENTIAL_DELAY} giay de tab load link server..."
-            )
-            time.sleep(SEQUENTIAL_DELAY)
-        else:
-            time.sleep(3)
-
-    print(
-        "\n[+] Da khoi dong xong toan bo cac tab! Chuyen sang che do dem gio Rejoin dinh ky...\n"
-    )
-
-    timer_restart = {pkg: time.time() for pkg in accounts.keys()}
-
+    timer_restart = {pkg: time.time() for pkg in accounts}
     loop_count = 0
     last_poll = 0
     while True:
         accounts, users = load_accounts()
         current_time = time.time()
-
-        # Hỏi web: acc nào đã đủ God thì đăng xuất + tắt pack
         if current_time - last_poll >= POLL_INTERVAL:
             last_poll = current_time
             check_god_accounts(accounts, users)
-            accounts, users = load_accounts()  # đã comment pack vừa tắt
+            accounts, users = load_accounts()
 
         loop_count += 1
         if loop_count >= 30:
-            current_time_str = time.strftime("%H:%M:%S")
-            print(
-                f"[*] [{current_time_str}] Tool dang chay ngam dem gio cho {len(accounts)} goi..."
-            )
+            print(f"[*] [{time.strftime('%H:%M:%S')}] Dang chay {len(accounts)} goi...")
             loop_count = 0
 
-        for pkg, server_link in list(accounts.items()):
+        for pkg, server_link in accounts.items():
             if pkg not in timer_restart:
                 timer_restart[pkg] = current_time
-                continue
-
-            if current_time - timer_restart[pkg] >= RESTART_INTERVAL:
-                print(f"\n[⏰] Den lich lam moi (Rejoin) cho goi {pkg}.")
+            elif current_time - timer_restart[pkg] >= RESTART_INTERVAL:
                 kill_and_open_tab(pkg, server_link)
-
                 timer_restart[pkg] = time.time()
-                print(f"[+] Da hoan tat lenh Rejoin dinh ky cho {pkg}\n")
-
                 time.sleep(3)
 
-        for pkg in list(timer_restart.keys()):
+        for pkg in list(timer_restart):
             if pkg not in accounts:
                 del timer_restart[pkg]
-
         time.sleep(10)
 
 
