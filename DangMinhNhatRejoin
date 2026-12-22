@@ -13,23 +13,24 @@ CONFIG_FILE = os.path.join(FOLDER_NAME, "accounts.txt")
 RESTART_INTERVAL = 39999999600
 SEQUENTIAL_DELAY = 10
 
-# ===== Ket noi web (khop voi main.py) =====
+# ===== Ket noi web (khop voi kaitun_autogod.lua / main.py) =====
 WEB_URL = "http://78.154.103.53:10657"
 HOOK_KEY = "dmn-c702179bc43f316f6e316568"
 COOKIE_KEY = "ck-e57884b434ab82937426d3aca437db6e5389de8c9d25eeb2"  # phai giong COOKIE_KEY trong main.py
-POLL_INTERVAL = 10
+POLL_INTERVAL = 10  # giay giua cac lan hoi web
 
-# Ten may = ten file *.machine trong thu muc DMN_Tool
+# Ten may = ten file *.machine trong thu muc DMN_Tool (bo duoi .machine).
+# Phai trung ten pc ma kaitun bao len web.
 MACHINE_FILE_EXT = ".machine"
 DEFAULT_MACHINE_NAME = "may1"
 
-# accounts.txt: <pack>,<link server>,<username roblox>
+# accounts.txt: <pack>,<link server>,<username roblox>  (cot 3 co the bo trong)
 DEFAULT_ACCOUNTS = "".join(f"dmn.nhatdzvc{i},roblox://placeID=2753915549,\n" for i in range(1, 7))
 
-detected_users = {}
-warned_names = set()
-failed_detect = set()
-blocked_lookup = False
+detected_users = {}   # pack -> username tu doc duoc
+warned_names = set()  # username da canh bao khong tim thay pack
+failed_detect = set() # pack doc local that bai, khoi thu lai
+blocked_lookup = False  # Roblox chan thi dung han viec do cookie
 
 
 def ensure_config_exists():
@@ -42,7 +43,7 @@ def ensure_config_exists():
         if not any(f.endswith(MACHINE_FILE_EXT) for f in os.listdir(FOLDER_NAME)):
             path = os.path.join(FOLDER_NAME, DEFAULT_MACHINE_NAME + MACHINE_FILE_EXT)
             open(path, "w").close()
-            print(f"[+] Da tao file ten may: {path}")
+            print(f"[+] Da tao file ten may: {path} (doi ten file de doi ten may)")
     except Exception as e:
         print(f"[!] Loi tao cau hinh: {e}")
 
@@ -58,6 +59,7 @@ def get_machine_id():
 
 
 def _norm_machine(s):
+    """So ten may kieu mem: bo hoa/thuong, dau cach, emoji, ky tu la."""
     return re.sub(r"[^0-9a-z]", "", (s or "").lower())
 
 
@@ -105,8 +107,18 @@ def _edit_line(pkg, change):
         print(f"[!] Khong sua duoc {CONFIG_FILE}: {e}")
 
 
-def disable_account(pkg):
-    _edit_line(pkg, lambda raw: "# [GOD - da dang xuat] " + raw)
+def restore_disabled():
+    """Go dau "# [GOD - da dang xuat]" ma tool cu da them vao accounts.txt."""
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            text = f.read()
+        new = re.sub(r"(?m)^\s*#\s*\[GOD - da dang xuat\]\s*", "", text)
+        if new != text:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                f.write(new)
+            print("[+] Da bat lai cac pack bi danh dau GOD")
+    except Exception as e:
+        print(f"[!] Khong sua duoc {CONFIG_FILE}: {e}")
 
 
 def write_username(pkg, username):
@@ -138,6 +150,24 @@ def web_call(path, data=None):
         return json.loads(r.read().decode())
 
 
+def _root_read_bytes(path):
+    try:
+        p = subprocess.run(["su", "-c", f"cat '{path}' 2>/dev/null"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
+        return p.stdout or b""
+    except Exception:
+        return b""
+
+
+def _root_write_bytes(path, data):
+    try:
+        p = subprocess.run(["su", "-c", f"cat > '{path}'"], input=data,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        return p.returncode == 0
+    except Exception:
+        return False
+
+
 def detect_username(pkg):
     if pkg in detected_users:
         return detected_users[pkg]
@@ -162,24 +192,6 @@ def find_pkg(username, accounts, users):
         if pkg not in users and detect_username(pkg).lower() == name:
             return pkg
     return None
-
-
-def _root_read_bytes(path):
-    try:
-        p = subprocess.run(["su", "-c", f"cat '{path}' 2>/dev/null"],
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
-        return p.stdout or b""
-    except Exception:
-        return b""
-
-
-def _root_write_bytes(path, data):
-    try:
-        p = subprocess.run(["su", "-c", f"cat > '{path}'"], input=data,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-        return p.returncode == 0
-    except Exception:
-        return False
 
 
 def _with_cookie_db(pkg, action, save=False):
@@ -216,8 +228,10 @@ def _with_cookie_db(pkg, action, save=False):
         return None
     finally:
         for p in (tmp, tmp + "-wal", tmp + "-shm"):
-            if os.path.exists(p):
+            try:
                 os.remove(p)
+            except OSError:
+                pass
 
 
 def find_cookie(pkg):
@@ -225,7 +239,19 @@ def find_cookie(pkg):
         row = conn.execute("select value from cookies where name='.ROBLOSECURITY' "
                            "order by rowid desc limit 1").fetchone()
         return row[0] if row else ""
-    return _with_cookie_db(pkg, action) or ""
+    val = _with_cookie_db(pkg, action)
+    if val:
+        return val
+
+    # Khong doc duoc: goi y file nao co nhac den ROBLOSECURITY
+    hits = os.popen(f"su -c \"grep -ril roblosecurity /data/data/{pkg} 2>/dev/null\"").read().strip()
+    if hits:
+        print(f"[i] Thay ROBLOSECURITY trong cac file sau cua {pkg} (chua doc duoc):")
+        for line in hits.splitlines()[:10]:
+            print(f"      {line}")
+    else:
+        print(f"[i] Khong thay ROBLOSECURITY trong {pkg} -> chua dang nhap hoac thieu quyen root.")
+    return ""
 
 
 def clear_local_cookie(pkg):
@@ -276,6 +302,7 @@ def check_cookie(cookie):
 
 
 def find_pkg_by_cookie(username, accounts, users):
+    """Do cookie tung pack chua biet ten, moi pack toi da 1 lan."""
     global blocked_lookup
     if blocked_lookup:
         return None
@@ -342,12 +369,14 @@ def logout_and_stop(pkg):
     """Tra ve True neu logout thanh cong."""
     cookie = find_cookie(pkg)
     if not cookie:
-        print(f"[!] Khong tim thay cookie trong {pkg}")
+        print(f"[!] Khong tim thay cookie trong {pkg}, khong dang xuat duoc.")
         return False
-    done = roblox_logout_all(cookie)
-    if not done:
+    all_ok = roblox_logout_all(cookie)
+    done = all_ok
+    if not all_ok:
         print("[!] Khong dang xuat duoc tat ca, thu dang xuat phien hien tai...")
         done = roblox_logout(cookie)
+    print(f"[-] Dang xuat moi thiet bi: {'OK' if all_ok else 'THAT BAI - thiet bi khac co the con dang nhap'}")
     clear_local_cookie(pkg)
     return done
 
@@ -356,7 +385,7 @@ def _cookie_api(**data):
     return web_call("/api/rejoin/cookie", {"key": COOKIE_KEY, **data})
 
 
-def load_new_account(pkg, server_link):
+def load_new_account(pkg, server_link, users):
     """Lay acc co cookie tu web, nap vao pack va mo game."""
     try:
         while True:
@@ -381,6 +410,7 @@ def load_new_account(pkg, server_link):
         print(f"[!] Khong lay duoc cookie tu web: {e}")
         return False
     write_username(pkg, name)
+    users[pkg] = name
     detected_users[pkg] = name
     failed_detect.discard(pkg)
     kill_and_open_tab(pkg, server_link)
@@ -403,6 +433,7 @@ def check_god_accounts(accounts, users):
             name, machine = item.get("username", ""), (item.get("machine") or "").strip()
         else:
             name, machine = item, ""
+        # Acc o may khac -> bo qua, khong ack
         if not name or (machine and _norm_machine(machine) != _norm_machine(machine_id)):
             continue
         pkg = find_pkg(name, accounts, users) or find_pkg_by_cookie(name, accounts, users)
@@ -419,14 +450,15 @@ def check_god_accounts(accounts, users):
         except Exception as e:
             print(f"[!] Khong bao duoc web (se thu lai): {e}")
             continue
-        if not (logged_out and load_new_account(pkg, accounts[pkg])):
-            disable_account(pkg)
+        if not (logged_out and load_new_account(pkg, accounts[pkg], users)):
+            print(f"[!] {pkg} chua nap duoc acc moi, hay dang nhap tay.")
         print(f"[+] Xong {name} / {pkg}\n")
 
 
 def main():
     print("=========== TOOL AUTO-RESTART DMN ===========")
     ensure_config_exists()
+    restore_disabled()
     accounts, users = load_accounts()
     if not accounts:
         print(f"[!] File {CONFIG_FILE} chua co tai khoan nao.")
