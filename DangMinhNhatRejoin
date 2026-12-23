@@ -7,6 +7,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 FOLDER_NAME = "/storage/emulated/0/Download/DMN_Tool"
 CONFIG_FILE = os.path.join(FOLDER_NAME, "accounts.txt")
@@ -18,6 +19,7 @@ WEB_URL = "http://78.154.103.53:10657"
 HOOK_KEY = "dmn-c702179bc43f316f6e316568"
 COOKIE_KEY = "ck-e57884b434ab82937426d3aca437db6e5389de8c9d25eeb2"  # phai giong COOKIE_KEY trong main.py
 POLL_INTERVAL = 10  # giay giua cac lan hoi web
+MIN_ACC_AGE_DAYS = 7  # chi lay cookie cua acc da tao tu 7 ngay tro len
 
 # Ten may = ten file *.machine trong thu muc DMN_Tool (bo duoi .machine).
 # Phai trung ten pc ma kaitun bao len web.
@@ -301,6 +303,23 @@ def check_cookie(cookie):
         return None, "stop"
 
 
+def account_age_days(cookie):
+    """So ngay tu luc tao acc Roblox, None neu khong lay duoc."""
+    def get(url, headers={}):
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read().decode())
+    try:
+        uid = get("https://users.roblox.com/v1/users/authenticated",
+                  {"Cookie": f".ROBLOSECURITY={cookie}"})["id"]
+        created = get(f"https://users.roblox.com/v1/users/{uid}")["created"]
+        born = datetime.strptime(created[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - born).days
+    except Exception as e:
+        print(f"[!] Khong lay duoc ngay tao acc: {e}")
+        return None
+
+
 def find_pkg_by_cookie(username, accounts, users):
     """Do cookie tung pack chua biet ten, moi pack toi da 1 lan."""
     global blocked_lookup
@@ -340,7 +359,7 @@ def _post_with_csrf(url, cookie):
             if e.code == 403 and token and "X-CSRF-TOKEN" not in headers:
                 headers["X-CSRF-TOKEN"] = token
                 continue
-            print(f"[!] API logout loi {e.code}")
+            print(f"[!] API logout loi {e.code}: {e.read().decode(errors='ignore')[:300]}")
             return None
         except Exception as e:
             print(f"[!] Loi goi API logout: {e}")
@@ -371,14 +390,13 @@ def logout_and_stop(pkg):
     if not cookie:
         print(f"[!] Khong tim thay cookie trong {pkg}, khong dang xuat duoc.")
         return False
-    all_ok = roblox_logout_all(cookie)
-    done = all_ok
-    if not all_ok:
-        print("[!] Khong dang xuat duoc tat ca, thu dang xuat phien hien tai...")
-        done = roblox_logout(cookie)
-    print(f"[-] Dang xuat moi thiet bi: {'OK' if all_ok else 'THAT BAI - thiet bi khac co the con dang nhap'}")
+    if not roblox_logout_all(cookie):
+        print(f"[!] CHUA dang xuat duoc moi thiet bi. Giu nguyen dang nhap trong {pkg}: "
+              "vao Cai dat > Bao mat de dang xuat tat ca bang tay.")
+        return False
+    print("[-] Dang xuat moi thiet bi: OK")
     clear_local_cookie(pkg)
-    return done
+    return True
 
 
 def _cookie_api(**data):
@@ -387,11 +405,15 @@ def _cookie_api(**data):
 
 def load_new_account(pkg, server_link, users):
     """Lay acc co cookie tu web, nap vao pack va mo game."""
+    young = set()  # id acc chua du tuoi, giu tam roi tra lai web
     try:
         while True:
             acc = _cookie_api(action="take").get("account")
             if not acc:
                 print("[!] Web khong con acc co cookie o tab Acc.")
+                return False
+            if acc["id"] in young:
+                print(f"[!] Web khong con acc nao du {MIN_ACC_AGE_DAYS} ngay.")
                 return False
             cookie, name = acc["cookie"], acc["username"]
             real, status = check_cookie(cookie)
@@ -400,6 +422,12 @@ def load_new_account(pkg, server_link, users):
                 _cookie_api(action="die", id=acc["id"])
                 continue
             if status == "ok":
+                age = account_age_days(cookie)
+                if age is not None and age < MIN_ACC_AGE_DAYS:
+                    print(f"[i] Acc {name} moi tao {age} ngay, bo qua.")
+                    young.add(acc["id"])
+                    continue
+            if status == "ok" and age is not None:
                 os.system(f"su -c 'am force-stop {pkg}'")
                 time.sleep(3)
                 if set_local_cookie(pkg, cookie):
@@ -409,6 +437,12 @@ def load_new_account(pkg, server_link, users):
     except Exception as e:
         print(f"[!] Khong lay duoc cookie tu web: {e}")
         return False
+    finally:
+        for acc_id in young:
+            try:
+                _cookie_api(action="release", id=acc_id)
+            except Exception as e:
+                print(f"[!] Khong tra lai duoc acc {acc_id}: {e}")
     write_username(pkg, name)
     users[pkg] = name
     detected_users[pkg] = name
@@ -451,7 +485,7 @@ def check_god_accounts(accounts, users):
             print(f"[!] Khong bao duoc web (se thu lai): {e}")
             continue
         if not (logged_out and load_new_account(pkg, accounts[pkg], users)):
-            print(f"[!] {pkg} chua nap duoc acc moi, hay dang nhap tay.")
+            print(f"[!] {pkg} chua nap duoc acc moi, hay xu ly tay.")
         print(f"[+] Xong {name} / {pkg}\n")
 
 
