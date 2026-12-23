@@ -348,9 +348,9 @@ def find_pkg_by_cookie(username, accounts, users):
 
 def _post_with_csrf(url, cookie):
     """POST len Roblox, tu lay X-CSRF-TOKEN. Tra ve headers neu thanh cong, nguoc lai None."""
-    headers = {"Cookie": f".ROBLOSECURITY={cookie}"}
+    headers = {"Cookie": f".ROBLOSECURITY={cookie}", "Content-Type": "application/json"}
     for _ in range(2):
-        req = urllib.request.Request(url, data=b"", method="POST", headers=headers)
+        req = urllib.request.Request(url, data=b"{}", method="POST", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.headers
