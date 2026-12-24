@@ -403,14 +403,15 @@ def _cookie_api(**data):
     return web_call("/api/rejoin/cookie", {"key": COOKIE_KEY, **data})
 
 
-def load_new_account(pkg, server_link, users):
-    """Lay acc co cookie tu web, nap vao pack va mo game."""
+def load_new_account(pkg, server_link, users, tier="acc"):
+    """Lay acc co cookie tu web, nap vao pack va mo game.\n    tier="god": lay acc da dat dieu kien God, chua chay UpV4 (danh cho pack Cyborg)."""
     young = set()  # id acc chua du tuoi, giu tam roi tra lai web
     try:
         while True:
-            acc = _cookie_api(action="take").get("account")
+            acc = _cookie_api(action="take", tier=tier).get("account")
             if not acc:
-                print("[!] Web khong con acc co cookie o tab Acc.")
+                tab_label = "God" if tier == "god" else "Acc"
+                print(f"[!] Web khong con acc co cookie o tab {tab_label}.")
                 return False
             if acc["id"] in young:
                 print(f"[!] Web khong con acc nao du {MIN_ACC_AGE_DAYS} ngay.")
@@ -450,6 +451,37 @@ def load_new_account(pkg, server_link, users):
     kill_and_open_tab(pkg, server_link)
     print(f"[+] Da nap acc moi {name} vao {pkg}")
     return True
+
+
+def check_upv4_accounts(accounts, users):
+    """Pack vua bao len Cyborg roi thoat game -> nap acc God khac de chay tiep.
+    Chi pack dang chay script Cyborg moi goi duoc tin hieu nay, nen khong can khai bao gi them."""
+    try:
+        resp = web_call(f"/api/rejoin/upv4_pending?key={HOOK_KEY}")
+    except Exception as e:
+        print(f"[!] Khong hoi duoc web (upv4): {e}")
+        return
+    if not resp.get("ok"):
+        print(f"[!] Web tu choi (upv4): {resp.get('error')}")
+        return
+    for name in resp.get("usernames", []):
+        pkg = find_pkg(name, accounts, users) or find_pkg_by_cookie(name, accounts, users)
+        if not pkg:
+            if name not in warned_names:
+                warned_names.add(name)
+                print(f"[!] Acc {name} da len Cyborg nhung khong biet o pack nao. "
+                      f"Dien ten vao cot 3 trong {CONFIG_FILE}")
+            continue
+        print(f"\n[*] Acc {name} da len Cyborg o {pkg} -> nap acc God khac")
+        ok = load_new_account(pkg, accounts[pkg], users, tier="god")
+        try:
+            web_call("/api/rejoin/upv4_ack", {"key": HOOK_KEY, "username": name})
+        except Exception as e:
+            print(f"[!] Khong bao duoc web (upv4_ack, se thu lai): {e}")
+            continue
+        if not ok:
+            print(f"[!] {pkg} chua nap duoc acc God moi, hay xu ly tay.")
+        print(f"[+] Xong {name} / {pkg}\n")
 
 
 def check_god_accounts(accounts, users):
@@ -513,6 +545,7 @@ def main():
         if current_time - last_poll >= POLL_INTERVAL:
             last_poll = current_time
             check_god_accounts(accounts, users)
+            check_upv4_accounts(accounts, users)
             accounts, users = load_accounts()
 
         loop_count += 1
