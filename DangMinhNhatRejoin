@@ -472,7 +472,11 @@ def check_upv4_accounts(accounts, users):
                 print(f"[!] Acc {name} da len Cyborg nhung khong biet o pack nao. "
                       f"Dien ten vao cot 3 trong {CONFIG_FILE}")
             continue
-        print(f"\n[*] Acc {name} da len Cyborg o {pkg} -> nap acc God khac")
+        print(f"\n[*] Acc {name} da len Cyborg o {pkg} -> dang xuat roi nap acc God khac")
+        logged_out = logout_and_stop(pkg)
+        if not logged_out:
+            print(f"[!] Chua dang xuat duoc {name} ({pkg}), se thu lai lan sau.")
+            continue  # khong ack, lan poll sau se thu dang xuat lai
         ok = load_new_account(pkg, accounts[pkg], users, tier="god")
         try:
             web_call("/api/rejoin/upv4_ack", {"key": HOOK_KEY, "username": name})
