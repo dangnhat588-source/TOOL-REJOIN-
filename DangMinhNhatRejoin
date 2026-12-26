@@ -14,6 +14,10 @@ CONFIG_FILE = os.path.join(FOLDER_NAME, "accounts.txt")
 RESTART_INTERVAL = 39999999600
 SEQUENTIAL_DELAY = 10
 
+# App 1.1.1.1 (WARP) phai mo truoc Roblox
+WARP_PKG = "com.cloudflare.onedotonedotonedotone"
+WARP_WAIT = 10  # giay cho 1.1.1.1 mo/ket noi xong
+
 # ===== Ket noi web (khop voi kaitun_autogod.lua / main.py) =====
 WEB_URL = "http://78.154.103.53:10657"
 HOOK_KEY = "dmn-c702179bc43f316f6e316568"
@@ -33,6 +37,7 @@ detected_users = {}   # pack -> username tu doc duoc
 warned_names = set()  # username da canh bao khong tim thay pack
 failed_detect = set() # pack doc local that bai, khoi thu lai
 blocked_lookup = False  # Roblox chan thi dung han viec do cookie
+need_upv4 = set()  # pack da dang xuat acc Done, dang cho acc UpV4 moi
 
 
 def ensure_config_exists():
@@ -131,6 +136,16 @@ def write_username(pkg, username):
             link = raw.split("=", 1)[1].strip() if "=" in raw else ""
         return f"{pkg},{link},{username}"
     _edit_line(pkg, change)
+
+
+def open_warp():
+    print(f"\n[*] Mo 1.1.1.1 truoc: {WARP_PKG}")
+    code = os.system(f"su -c 'monkey -p {WARP_PKG} -c android.intent.category.LAUNCHER 1' >/dev/null 2>&1")
+    if code != 0:
+        print("[!] Khong mo duoc 1.1.1.1, kiem tra da cai app va cap quyen root chua.")
+        return
+    print(f"[*] Cho {WARP_WAIT}s...")
+    time.sleep(WARP_WAIT)
 
 
 def kill_and_open_tab(pkg, server_link):
@@ -410,13 +425,17 @@ def load_new_account(pkg, server_link, users, tier="acc"):
         while True:
             acc = _cookie_api(action="take", tier=tier).get("account")
             if not acc:
-                tab_label = "God" if tier == "god" else "Acc"
+                tab_label = {"god": "God", "upv4": "UpV4"}.get(tier, "Acc")
                 print(f"[!] Web khong con acc co cookie o tab {tab_label}.")
                 return False
             if acc["id"] in young:
                 print(f"[!] Web khong con acc nao du {MIN_ACC_AGE_DAYS} ngay.")
                 return False
             cookie, name = acc["cookie"], acc["username"]
+            other = find_pkg(name, load_accounts()[0], users)
+            if other and other != pkg:  # acc dang nam o pack khac
+                young.add(acc["id"])
+                continue
             real, status = check_cookie(cookie)
             if status == "die" or (status == "ok" and real.lower() != name.lower()):
                 print(f"[!] Cookie cua {name} khong dung duoc, lay acc khac.")
@@ -488,6 +507,40 @@ def check_upv4_accounts(accounts, users):
         print(f"[+] Xong {name} / {pkg}\n")
 
 
+def check_done_accounts(accounts, users):
+    """Acc UpV4 Done -> tat pack, dang xuat moi thiet bi, roi nap acc UpV4 moi."""
+    try:
+        resp = web_call(f"/api/rejoin/done_pending?key={HOOK_KEY}")
+    except Exception as e:
+        print(f"[!] Khong hoi duoc web (done): {e}")
+        resp = {}
+    for name in resp.get("usernames", []):
+        pkg = find_pkg(name, accounts, users) or find_pkg_by_cookie(name, accounts, users)
+        if not pkg:
+            if name not in warned_names:
+                warned_names.add(name)
+                print(f"[!] Acc {name} da Done nhung khong biet o pack nao. "
+                      f"Dien ten vao cot 3 trong {CONFIG_FILE}")
+            continue
+        if pkg not in need_upv4:
+            print(f"\n[*] Acc {name} da Done -> tat {pkg} va dang xuat moi thiet bi")
+            time.sleep(5)  # cho game tu thoat
+            os.system(f"su -c 'am force-stop {pkg}'")
+            time.sleep(3)
+            if not logout_and_stop(pkg):
+                print(f"[!] Chua dang xuat duoc {name}, se thu lai lan sau.")
+                continue  # khong ack, chua doi acc
+            need_upv4.add(pkg)
+        try:
+            web_call("/api/rejoin/done_ack", {"key": HOOK_KEY, "username": name})
+        except Exception as e:
+            print(f"[!] Khong bao duoc web (done_ack, se thu lai): {e}")
+
+    for pkg in list(need_upv4):
+        if pkg in accounts and load_new_account(pkg, accounts[pkg], users, tier="upv4"):
+            need_upv4.discard(pkg)
+
+
 def check_god_accounts(accounts, users):
     machine_id = get_machine_id()
     try:
@@ -535,6 +588,8 @@ def main():
         return
     print(f"[-] {len(accounts)} goi | Ten may: {get_machine_id()}")
 
+    open_warp()
+
     for index, (pkg, server_link) in enumerate(accounts.items(), 1):
         print(f"\n--- Tab {index}/{len(accounts)} ---")
         kill_and_open_tab(pkg, server_link)
@@ -550,6 +605,7 @@ def main():
             last_poll = current_time
             check_god_accounts(accounts, users)
             check_upv4_accounts(accounts, users)
+            check_done_accounts(accounts, users)
             accounts, users = load_accounts()
 
         loop_count += 1
